@@ -150,8 +150,8 @@ async function connect() {
   if (DEMO) { startDemo(); return; }
   if (!navigator.bluetooth) { alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge.'); return; }
   try {
-    setState('Choosing device…'); at('choosing device');
-    link.dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS] }, { namePrefix: 'F50' }], optionalServices: [FTMS] });
+    setState('Choosing device…');
+    link.dev = await chooseDevice();
     link.dev.addEventListener('gattserverdisconnected', onDisconnect);
     setState('Connecting…'); log('Connecting to ' + (link.dev.name || 'device'));
     await setupGatt();
@@ -164,14 +164,36 @@ async function connect() {
   }
 }
 
+/* Browsers differ in which request shapes they accept (Bluefy rejects some outright),
+   so try progressively simpler ones. A cancelled picker ends the chain. */
+const uuid16 = n => '0000' + n.toString(16).padStart(4, '0') + '-0000-1000-8000-00805f9b34fb';
+async function chooseDevice() {
+  const svc = uuid16(FTMS);
+  const tries = [
+    ['by fitness service', { filters: [{ services: [svc] }], optionalServices: [svc] }],
+    ['by name F50', { filters: [{ namePrefix: 'F50' }], optionalServices: [svc] }],
+    ['any device', { acceptAllDevices: true, optionalServices: [svc] }]
+  ];
+  let last;
+  for (const [what, opts] of tries) {
+    at('choosing device (' + what + ')');
+    try { return await navigator.bluetooth.requestDevice(opts); }
+    catch (e) {
+      last = e; log('  request failed: ' + (e && e.name ? e.name + ': ' : '') + errText(e));
+      if ((e && (e.name === 'NotFoundError' || e.name === 'SecurityError')) || /cancel/i.test(errText(e))) throw e;
+    }
+  }
+  throw last;
+}
+
 async function setupGatt() {
   at('opening the Bluetooth link');
   const srv = await link.dev.gatt.connect();
   at('finding the fitness machine service (1826)');
-  const svc = await srv.getPrimaryService(FTMS);
+  const svc = await srv.getPrimaryService(uuid16(FTMS));
   at('finding characteristics');
   link.ch = {};
-  for (const [k, u] of Object.entries(CHARS)) { try { link.ch[k] = await svc.getCharacteristic(u); } catch { log('missing ' + NAMES[u]); } }
+  for (const [k, u] of Object.entries(CHARS)) { try { link.ch[k] = await svc.getCharacteristic(uuid16(u)); } catch { log('missing ' + NAMES[u]); } }
   if (!link.ch.cp) throw new Error('control point 2AD9 not found');
   const sel = $('rch'); sel.innerHTML = '';
   for (const [k, u] of Object.entries(CHARS)) { if (!link.ch[k]) continue; const o = document.createElement('option'); o.value = k; o.textContent = NAMES[u]; sel.appendChild(o); }
@@ -569,5 +591,6 @@ $('rread').onclick = async () => {
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n')); log('Log copied'); } catch { log('Copy blocked: select the log text and copy it by hand'); } };
 $('clear').onclick = () => { logLines = []; $('log').textContent = ''; };
 
+log('Browser: ' + navigator.userAgent);
 if (!DEMO && !('bluetooth' in navigator)) alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge. Add ?demo to the address to try the app with a simulated treadmill.');
 render();
