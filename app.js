@@ -213,7 +213,12 @@ async function setupGatt() {
     const dv = e.target.value; log('← 2ADA status ' + hexDV(dv));
     handleStatus(dv.getUint8(0), dv.byteLength > 1 ? dv.getUint8(1) : null, dv);
   }, '2ADA machine status');
-  await sub(link.ch.data, e => { try { handleData(decodeData(e.target.value)); } catch { /* short packet */ } }, '2ACD treadmill data');
+  let dataSeen = '';
+  await sub(link.ch.data, e => {
+    const dv = e.target.value, shape = dv.byteLength + ':' + (dv.byteLength >= 2 ? dv.getUint16(0, true) : 0);
+    if (shape !== dataSeen) { dataSeen = shape; log('← 2ACD data ' + hexDV(dv) + '  (logged once per packet shape)'); }
+    try { handleData(decodeData(dv)); } catch { /* short packet */ }
+  }, '2ACD treadmill data');
   link.write = u => link.ch.cp.writeValueWithResponse(u);
   link.connected = true;
   setState('Connected to ' + (link.dev.name || 'treadmill')); log('Connected');
@@ -291,27 +296,39 @@ function startDemo() {
 /* ───────── Control point queue ─────────
    GATT allows one operation at a time, so commands are sent strictly one by one,
    each waiting for its `80 <op> <result>` indication. STOP jumps the queue. */
-let cpQueue = [], cpBusy = false, cpWaiter = null;
-function cp(bytes, label, urgent = false) {
+let cpQueue = [], cpBusy = false, cpWaiter = null, cpCurrent = null;
+/* The F50 sometimes swallows a command without answering (seen on Request control, Stop,
+   Pause and Start), so a silent command is sent again, up to `tries` times. */
+function cp(bytes, label, urgent = false, tries = 3) {
   return new Promise(resolve => {
-    const job = { bytes, label, resolve };
+    const job = { bytes, label, resolve, urgent, tries };
     if (urgent) {
       cpQueue.forEach(j => j.resolve({ ok: false, code: 0, dropped: true }));
       cpQueue = [job];
-      if (cpWaiter) cpWaiter.res(null);     // don't wait on the reply to whatever was in flight
+      if (cpCurrent) cpCurrent.cancelled = true;   // stop retrying whatever was in flight
+      if (cpWaiter) cpWaiter.res(null);
     } else cpQueue.push(job);
     pump();
   });
 }
 async function pump() {
   if (cpBusy) return; cpBusy = true;
-  while (cpQueue.length) { const job = cpQueue.shift(); job.resolve(await sendCP(job)); }
-  cpBusy = false;
+  while (cpQueue.length) { const job = cpQueue.shift(); cpCurrent = job; job.resolve(await sendCP(job)); }
+  cpCurrent = null; cpBusy = false;
 }
 async function sendCP(job) {
-  if (!link.connected) { log('✗ not connected: ' + job.label); return { ok: false, code: 0 }; }
-  log('→ ' + job.label + '  ' + hexBytes(job.bytes));
-  const reply = new Promise(res => { cpWaiter = { op: job.bytes[0], res }; setTimeout(() => res(null), 3000); });
+  let r = { ok: false, code: 0 };
+  for (let n = 1; n <= job.tries && !job.cancelled; n++) {
+    r = await sendOnce(job, n);
+    if (r.ok || r.code || r.fatal) return r;       // answered (yes or no), or no link at all
+    if (r.error && !job.urgent) return r;          // a failed write is only retried for STOP
+  }
+  return r;
+}
+async function sendOnce(job, n) {
+  if (!link.connected) { log('✗ not connected: ' + job.label); return { ok: false, code: 0, error: 'not connected', fatal: true }; }
+  log('→ ' + job.label + (n > 1 ? ' (try ' + n + ')' : '') + '  ' + hexBytes(job.bytes));
+  const reply = new Promise(res => { cpWaiter = { op: job.bytes[0], res }; setTimeout(() => res(null), 1500); });
   try { await link.write(new Uint8Array(job.bytes)); }
   catch (e) { log('Write error: ' + errText(e)); cpWaiter = null; return { ok: false, code: 0, error: errText(e) }; }
   const code = await reply; cpWaiter = null;
@@ -337,7 +354,7 @@ function sendIncline(pct) {
 
 /* ───────── Workout engine ─────────
    states: idle → arming → (waiting) → running ⇄ paused → done → idle */
-const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '' };
+const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', pauseAt: -1e9, chk: 0, chkSpd: null, chkInc: null };
 const active = () => ['arming', 'waiting', 'running', 'paused'].includes(W.state);
 let wake = null;
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch { /* unsupported */ } }
@@ -358,9 +375,11 @@ async function startWorkout() {
   if (!segs.length) { alertMsg('This workout has no segments yet.'); return; }
   Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), dist0: null, distInt: 0, sent: {}, startedAt: new Date(), note: 'Asking the treadmill for control…' });
   clearAlert(); render();
-  const rc = await cp([0x00], 'Request control');
+  const rc = await cp([0x00], 'Request control', false, 1);
   if (W.state !== 'arming') return;
-  if (!rc.ok) { W.state = 'idle'; alertMsg('The treadmill refused remote control (' + why(rc) + '). See the Diagnostics tab.'); render(); return; }
+  // Only an explicit refusal or a failed write stops here; a missing reply is not proof the command was ignored.
+  if (!rc.ok && (rc.code || rc.error)) { W.state = 'idle'; alertMsg('The treadmill refused remote control (' + why(rc) + '). See the Diagnostics tab.'); render(); return; }
+  if (!rc.ok) log('No reply to Request control — carrying on anyway');
   const st = await cp([0x07], 'Start');
   if (W.state !== 'arming') return;
   if (st.ok) begin();
@@ -370,6 +389,7 @@ function begin() {
   const first = W.idx < 0;
   W.state = 'running'; W.note = ''; W.last = performance.now();
   wakeOn();
+  cp([0x00], 'Request control', false, 1);   // the F50 answers this reliably only once the belt is started
   applySegment(Math.max(W.idx, 0), true);
   // Some consoles ignore targets during their 3-2-1 start countdown; send them once more.
   if (first) setTimeout(() => { if (W.state === 'running') applySegment(W.idx, true); }, 5000);
@@ -377,12 +397,14 @@ function begin() {
 }
 function applySegment(i, force = false) {
   W.idx = i; const s = W.segs[i];
+  W.chk = performance.now(); W.chkSpd = W.chkInc = null;
   if (force || W.sent.mph !== s.mph) { sendSpeed(s.mph); W.sent.mph = s.mph; }
   if (force || W.sent.inc !== s.inc) { sendIncline(s.inc); W.sent.inc = s.inc; }
 }
 function setPaused(note) { if (W.state !== 'running') return; W.state = 'paused'; W.note = note || 'Paused'; render(); }
 async function pause() {
   if (W.state !== 'running') return;
+  W.pauseAt = performance.now();
   const r = await cp([0x08, 0x02], 'Pause');
   if (r.ok) setPaused('Paused');
   else if (W.state === 'running') alertMsg('The treadmill did not accept Pause (' + why(r) + '). Use the console.');
@@ -390,7 +412,6 @@ async function pause() {
 async function resume() {
   if (W.state !== 'paused') return;
   if (!link.connected) { alertMsg('Not connected. Tap Connect first.'); return; }
-  await cp([0x00], 'Request control');
   const r = await cp([0x07], 'Resume');
   if (W.state !== 'paused') return;
   if (r.ok) { clearAlert(); begin(); }
@@ -435,7 +456,8 @@ function handleStatus(op, param, dv) {
   if (op === 5 && dv?.byteLength >= 3) s += ' to ' + (dv.getUint16(1, true) / 100).toFixed(2) + ' km/h';
   if (op === 6 && dv?.byteLength >= 3) s += ' to ' + (dv.getInt16(1, true) / 10).toFixed(1) + '%';
   log(s);
-  if (op === 2 && param === 2) setPaused('Paused');
+  // The F50 reports a full stop (02 01) even when asked to pause, so a stop right after our own Pause counts as a pause.
+  if (op === 2 && (param === 2 || performance.now() - W.pauseAt < 8000)) setPaused('Paused');
   else if (op === 2) finish('Stopped', false);
   else if (op === 3) { if (active()) alertMsg('Safety key pulled — workout ended.', true); finish('Safety key pulled', false); }
   else if (op === 4) {
@@ -447,6 +469,20 @@ function handleStatus(op, param, dv) {
   }
 }
 
+/* If the belt or ramp is neither at its target nor moving toward it, the command was lost: send it again. */
+function watchdog(now) {
+  W.chk = now; const s = W.segs[W.idx];
+  if (live.spd != null) {
+    const m = live.spd / KMH;
+    if (Math.abs(m - s.mph) > 0.15 && W.chkSpd != null && Math.abs(m - W.chkSpd) < 0.05) { log('Speed is not moving toward ' + s.mph.toFixed(1) + ' mph — sending it again'); sendSpeed(s.mph); }
+    W.chkSpd = m;
+  }
+  if (live.inc != null) {
+    if (Math.abs(live.inc - s.inc) > 0.6 && W.chkInc != null && Math.abs(live.inc - W.chkInc) < 0.2) { log('Incline is not moving toward ' + s.inc.toFixed(1) + '% — sending it again'); sendIncline(s.inc); }
+    W.chkInc = live.inc;
+  }
+}
+
 function tick() {
   if (W.state === 'running') {
     const now = performance.now(), dt = (now - W.last) * SPEEDUP; W.last = now;
@@ -455,6 +491,7 @@ function tick() {
     if (W.elapsed >= W.total * 1000) { W.elapsed = W.total * 1000; finish('Completed', true); return; }
     const i = segIndex(W.elapsed / 1000);
     if (i !== W.idx) applySegment(i);
+    else if (now - W.chk > 6000) watchdog(now);
   }
   renderRun();
 }
