@@ -67,6 +67,7 @@ const S = {
   minutes: store.get('minutes', 30),
   ppl: store.get('ppl', 1),                 // percent grade per console incline level
   pplUser: store.get('pplUser', false),     // true once the user typed their own scale
+  units: store.get('units', 'mph'),          // unit the treadmill reads speed commands in (see speedRaw)
   program: store.get('program', 'P1'),
   custom: store.get('custom', [])           // [{name, text}]
 };
@@ -274,7 +275,7 @@ function startDemo() {
   const d = { run: false, spd: 0, tgt: 0, inc: 0, tinc: 0, dist: 0 };
   link.write = async u => {
     const op = u[0];
-    if (op === 2) d.tgt = (u[1] | u[2] << 8) / 100;
+    if (op === 2) d.tgt = rawToMph(u[1] | u[2] << 8) * KMH;
     if (op === 3) d.tinc = ((u[1] | u[2] << 8) << 16 >> 16) / 10;
     if (op === 7) { d.run = true; setTimeout(() => handleStatus(4, null), 40); }
     if (op === 8) { d.run = false; setTimeout(() => handleStatus(2, u[1]), 40); }
@@ -341,14 +342,20 @@ function handleCP(op, code) {
 }
 const why = r => r.error || RES[r.code] || 'no reply';
 
+/* FTMS says target speed is in 0.01 km/h, and the F50 *reports* speed that way — but with its console
+   in miles it reads the target as 0.01 mph (measured: raw 190 gave a 1.9 mph belt, raw 260 gave 2.6 mph).
+   So by default the raw value is mph × 100; the setting switches to spec km/h for a console set to km. */
+const speedRaw = mph => S.units === 'mph' ? Math.round(mph * 10) * 10 : Math.round(mph * KMH * 100 / range.spStep) * range.spStep;
+const rawToMph = raw => S.units === 'mph' ? raw / 100 : raw / 100 / KMH;
+
 /* Every speed command goes through here, so the safety cap cannot be bypassed. */
 function sendSpeed(mph) {
   if (!(mph > 0)) return null;
   if (mph > S.cap + 1e-9) { log('Blocked: ' + mph + ' mph is above the safety cap of ' + S.cap + ' mph'); return null; }
   // Whole steps of the treadmill's own km/h increment. Sent once: the F50 often acts on a command
   // without answering, and every accepted command beeps, so blind retries just make noise.
-  const v = Math.round(mph * KMH * 100 / range.spStep) * range.spStep;
-  return cp([0x02, ...le16(v)], 'Set speed ' + mph.toFixed(1) + ' mph (' + (v / 100).toFixed(2) + ' km/h)', false, 1);
+  const v = speedRaw(mph);
+  return cp([0x02, ...le16(v)], 'Set speed ' + mph.toFixed(1) + ' mph (raw ' + v + ', read as ' + S.units + ')', false, 1);
 }
 function sendIncline(pct) {
   return cp([0x03, ...le16(Math.round(pct * 10) & 0xFFFF)], 'Set incline ' + pct.toFixed(1) + '%', false, 1);
@@ -375,7 +382,7 @@ async function startWorkout() {
   if (!link.connected) { alertMsg('Connect to the treadmill first.'); return; }
   const segs = buildSegments(S.program);
   if (!segs.length) { alertMsg('This workout has no segments yet.'); return; }
-  Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), dist0: null, distInt: 0, sent: {}, startedAt: new Date(), note: 'Asking the treadmill for control…' });
+  Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), dist0: null, distInt: 0, sent: {}, fastWarned: false, startedAt: new Date(), note: 'Asking the treadmill for control…' });
   clearAlert(); render();
   const rc = await cp([0x00], 'Request control', false, 1);
   if (W.state !== 'arming') return;
@@ -479,6 +486,10 @@ function watchdog(now) {
   if (live.spd != null) {
     const m = live.spd / KMH;
     if (Math.abs(m - s.mph) > 0.25 && W.chkSpd != null && Math.abs(m - W.chkSpd) < 0.05 && W.resends < 3) { W.resends++; log('Belt is at ' + m.toFixed(2) + ' mph, not moving toward ' + s.mph.toFixed(1) + ' — sending speed again (' + W.resends + '/3)'); sendSpeed(s.mph); }
+    else if (m > s.mph + 0.4 && W.chkSpd != null && Math.abs(m - W.chkSpd) < 0.05 && W.resends >= 3 && !W.fastWarned) {
+      W.fastWarned = true;
+      alertMsg('The belt is running at ' + m.toFixed(1) + ' mph but the program asked for ' + s.mph.toFixed(1) + '. Slow it on the console, then check the speed-unit setting.', true);
+    }
     W.chkSpd = m;
   }
   if (live.inc != null) {
@@ -530,7 +541,7 @@ function renderSetup() {
   }
   const builtin = !!PROGRAMS[S.program];
   S.max = Math.min(S.max, S.cap);
-  $('max').value = S.max; $('max').max = S.cap; $('minutes').value = S.minutes; $('cap').value = S.cap; $('ppl').value = S.ppl;
+  $('max').value = S.max; $('max').max = S.cap; $('minutes').value = S.minutes; $('cap').value = S.cap; $('ppl').value = S.ppl; $('units').value = S.units;
   $('max').disabled = $('minutes').disabled = !builtin;
   const segs = buildSegments(S.program);
   $('progNote').textContent = builtin ? NOTES[S.program] : 'Custom workout';
@@ -594,6 +605,7 @@ const num = (id, lo, hi, fallback) => { const v = parseFloat($(id).value); retur
 $('max').onchange = () => { S.max = num('max', 0.5, S.cap, S.max); save('max'); renderSetup(); };
 $('minutes').onchange = () => { S.minutes = Math.round(num('minutes', 5, 180, S.minutes)); save('minutes'); renderSetup(); };
 $('cap').onchange = () => { S.cap = num('cap', 1, 10, S.cap); save('cap'); S.max = Math.min(S.max, S.cap); save('max'); renderSetup(); };
+$('units').onchange = () => { S.units = $('units').value === 'kmh' ? 'kmh' : 'mph'; save('units'); };
 $('ppl').onchange = () => { S.ppl = num('ppl', 0.1, 3, S.ppl); S.pplUser = true; save('ppl'); save('pplUser'); renderSetup(); };
 
 $('cSave').onclick = () => {
@@ -621,7 +633,7 @@ $('rsend').onclick = async () => {
   if (!parts.length || parts.some(p => !/^[0-9a-fA-F]{1,2}$/.test(p))) { log('Enter hex bytes like: 02 C8 00'); return; }
   const u = new Uint8Array(parts.map(p => parseInt(p, 16)));
   // Raw speed writes to the control point obey the safety cap too.
-  if ($('rch').value === 'cp' && u[0] === 2 && u.length >= 3 && (u[1] | u[2] << 8) / 100 / KMH > S.cap + 0.05) { log('Blocked: raw speed is above the safety cap of ' + S.cap + ' mph'); return; }
+  if ($('rch').value === 'cp' && u[0] === 2 && u.length >= 3 && rawToMph(u[1] | u[2] << 8) > S.cap + 0.05) { log('Blocked: raw speed is above the safety cap of ' + S.cap + ' mph'); return; }
   log('→ raw ' + $('rch').selectedOptions[0].textContent + '  ' + hexBytes(u));
   try { await c.writeValueWithResponse(u); } catch { try { await c.writeValueWithoutResponse(u); log('(sent without response)'); } catch (e2) { log('Write error: ' + errText(e2)); } }
 };
