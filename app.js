@@ -129,6 +129,10 @@ const TF = ['SPEED target', 'INCLINE target', 'resistance target', 'power target
 const bits = (v, names) => names.filter((n, i) => v & (1 << i));
 
 const link = { dev: null, ch: {}, connected: false, write: null };
+/* Bluefy sometimes rejects with a bare string or an object without .message. */
+const errText = e => (e && (e.message || e.name)) || (typeof e === 'string' ? e : (() => { try { return JSON.stringify(e); } catch { return String(e); } })()) || 'unknown error';
+let step = '';
+const at = s => { step = s; log('· ' + s); };
 const live = { spd: null, inc: null, dist: null }; // km/h, %, metres — latest 2ACD values
 
 /* 2ACD Treadmill Data → {spd km/h, inc %, dist m}. Fields appear in flag-bit order. */
@@ -146,32 +150,39 @@ async function connect() {
   if (DEMO) { startDemo(); return; }
   if (!navigator.bluetooth) { alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge.'); return; }
   try {
-    setState('Choosing device…');
-    link.dev = await navigator.bluetooth.requestDevice({
-      filters: [{ services: [FTMS] }, { namePrefix: 'F50' }],
-      // vendor services listed so they stay reachable if FTMS control turns out to be refused
-      optionalServices: [FTMS, 0x180A, '49535343-fe7d-4ae5-8fa9-9fafd205e455', 0xFFE5, 0xFFB0, 0xF200]
-    });
+    setState('Choosing device…'); at('choosing device');
+    link.dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS] }, { namePrefix: 'F50' }], optionalServices: [FTMS] });
     link.dev.addEventListener('gattserverdisconnected', onDisconnect);
     setState('Connecting…'); log('Connecting to ' + (link.dev.name || 'device'));
     await setupGatt();
     clearAlert();
   } catch (e) {
-    setState('Not connected'); log('Error: ' + e.name + ': ' + e.message);
-    if (e.name === 'SecurityError') alertMsg('Bluetooth is blocked inside this frame. Open the page on its own in Bluefy (iPhone) or Chrome/Edge (Mac or PC).');
-    else if (e.name !== 'NotFoundError') alertMsg('Could not connect: ' + e.message + ' — is the SOLE+ app closed?');
+    const name = e && e.name, msg = errText(e);
+    setState('Not connected'); log('Error while ' + step + ': ' + (name ? name + ': ' : '') + msg);
+    if (name === 'SecurityError') alertMsg('Bluetooth is blocked inside this frame. Open the page on its own in Bluefy (iPhone) or Chrome/Edge (Mac or PC).');
+    else if (name !== 'NotFoundError' && !/cancel/i.test(msg)) alertMsg('Could not connect (failed while ' + step + '): ' + msg + '. Is the SOLE+ app closed? The Diagnostics log has the details.');
   }
 }
 
 async function setupGatt() {
+  at('opening the Bluetooth link');
   const srv = await link.dev.gatt.connect();
+  at('finding the fitness machine service (1826)');
   const svc = await srv.getPrimaryService(FTMS);
+  at('finding characteristics');
   link.ch = {};
   for (const [k, u] of Object.entries(CHARS)) { try { link.ch[k] = await svc.getCharacteristic(u); } catch { log('missing ' + NAMES[u]); } }
+  if (!link.ch.cp) throw new Error('control point 2AD9 not found');
   const sel = $('rch'); sel.innerHTML = '';
   for (const [k, u] of Object.entries(CHARS)) { if (!link.ch[k]) continue; const o = document.createElement('option'); o.value = k; o.textContent = NAMES[u]; sel.appendChild(o); }
   sel.value = 'cp';
-  const sub = async (c, fn, what) => { if (!c) return; await c.startNotifications(); c.addEventListener('characteristicvaluechanged', fn); log('Listening to ' + what); };
+  // A failed subscription is logged, not fatal: the app can still send commands without replies.
+  const sub = async (c, fn, what) => {
+    if (!c) return;
+    at('subscribing to ' + what);
+    try { await c.startNotifications(); c.addEventListener('characteristicvaluechanged', fn); log('Listening to ' + what); }
+    catch (e) { log('Could not subscribe to ' + what + ': ' + errText(e)); }
+  };
   await sub(link.ch.cp, e => {
     const dv = e.target.value; log('← 2AD9 reply ' + hexDV(dv));
     if (dv.byteLength >= 3 && dv.getUint8(0) === 0x80) handleCP(dv.getUint8(1), dv.getUint8(2));
@@ -181,11 +192,11 @@ async function setupGatt() {
     handleStatus(dv.getUint8(0), dv.byteLength > 1 ? dv.getUint8(1) : null, dv);
   }, '2ADA machine status');
   await sub(link.ch.data, e => { try { handleData(decodeData(e.target.value)); } catch { /* short packet */ } }, '2ACD treadmill data');
-  if (!link.ch.cp) throw new Error('control point 2AD9 not found');
   link.write = u => link.ch.cp.writeValueWithResponse(u);
   link.connected = true;
   setState('Connected to ' + (link.dev.name || 'treadmill')); log('Connected');
   $('connect').hidden = true;
+  at('reading supported features');
   await readInfo();
 }
 
@@ -198,19 +209,19 @@ async function readInfo() {
     lines.push('Target settings: ' + (bits(tg, TF).join(', ') || 'none'));
     lines.push((tg & 1 ? '✓' : '✗') + ' accepts speed commands   ' + (tg & 2 ? '✓' : '✗') + ' accepts incline commands');
     if (!(tg & 1)) alertMsg('The treadmill does not advertise remote speed control. Programs may not work — check the Diagnostics tab.');
-  } catch (e) { lines.push('2ACC read failed: ' + e.message); }
+  } catch (e) { lines.push('2ACC read failed: ' + errText(e)); }
   try {
     const v = await link.ch.srange.readValue(); log('2AD4 read ' + hexDV(v));
     const a = v.getUint16(0, true) / 100, b = v.getUint16(2, true) / 100, c = v.getUint16(4, true) / 100;
     lines.push('Speed range: ' + a.toFixed(2) + '–' + b.toFixed(2) + ' km/h (' + (a / KMH).toFixed(1) + '–' + (b / KMH).toFixed(1) + ' mph), step ' + c.toFixed(2));
     if (b > a) { range.spMin = Math.ceil(a / KMH * 10 - 1e-6) / 10; range.spMax = Math.floor(b / KMH * 10 + 1e-6) / 10; }
-  } catch (e) { lines.push('2AD4 read failed: ' + e.message); }
+  } catch (e) { lines.push('2AD4 read failed: ' + errText(e)); }
   try {
     const v = await link.ch.irange.readValue(); log('2AD5 read ' + hexDV(v));
     const a = v.getInt16(0, true) / 10, b = v.getInt16(2, true) / 10, c = v.getUint16(4, true) / 10;
     lines.push('Incline range: ' + a.toFixed(1) + '–' + b.toFixed(1) + '%, step ' + c.toFixed(1));
     if (b > a) { range.incMin = a; range.incMax = b; range.incStep = c || 0.5; range.known = true; if (!S.pplUser) S.ppl = Math.round(b / 12 * 100) / 100; }
-  } catch (e) { lines.push('2AD5 read failed: ' + e.message); }
+  } catch (e) { lines.push('2AD5 read failed: ' + errText(e)); }
   $('feat').textContent = lines.join('\n');
   renderSetup();
 }
@@ -227,7 +238,7 @@ function onDisconnect() {
 async function reconnect() {
   for (let i = 0; i < 8 && !link.connected && active(); i++) {
     await sleep(2500);
-    try { await setupGatt(); alertMsg('Reconnected. Tap Resume to continue the program.'); render(); return; } catch (e) { log('Reconnect failed: ' + e.message); }
+    try { await setupGatt(); alertMsg('Reconnected. Tap Resume to continue the program.'); render(); return; } catch (e) { log('Reconnect failed while ' + step + ': ' + errText(e)); }
   }
 }
 
@@ -280,7 +291,7 @@ async function sendCP(job) {
   log('→ ' + job.label + '  ' + hexBytes(job.bytes));
   const reply = new Promise(res => { cpWaiter = { op: job.bytes[0], res }; setTimeout(() => res(null), 3000); });
   try { await link.write(new Uint8Array(job.bytes)); }
-  catch (e) { log('Write error: ' + e.message); cpWaiter = null; return { ok: false, code: 0, error: e.message }; }
+  catch (e) { log('Write error: ' + errText(e)); cpWaiter = null; return { ok: false, code: 0, error: errText(e) }; }
   const code = await reply; cpWaiter = null;
   if (code == null) { log('  (no reply to ' + job.label + ')'); return { ok: false, code: 0 }; }
   return { ok: code === 1, code };
@@ -549,11 +560,11 @@ $('rsend').onclick = async () => {
   // Raw speed writes to the control point obey the safety cap too.
   if ($('rch').value === 'cp' && u[0] === 2 && u.length >= 3 && (u[1] | u[2] << 8) / 100 / KMH > S.cap + 0.05) { log('Blocked: raw speed is above the safety cap of ' + S.cap + ' mph'); return; }
   log('→ raw ' + $('rch').selectedOptions[0].textContent + '  ' + hexBytes(u));
-  try { await c.writeValueWithResponse(u); } catch { try { await c.writeValueWithoutResponse(u); log('(sent without response)'); } catch (e2) { log('Write error: ' + e2.message); } }
+  try { await c.writeValueWithResponse(u); } catch { try { await c.writeValueWithoutResponse(u); log('(sent without response)'); } catch (e2) { log('Write error: ' + errText(e2)); } }
 };
 $('rread').onclick = async () => {
   const c = link.ch[$('rch').value]; if (!c) { log('Not connected'); return; }
-  try { const v = await c.readValue(); log('read ' + $('rch').selectedOptions[0].textContent + '  ' + hexDV(v)); } catch (e) { log('Read error: ' + e.message); }
+  try { const v = await c.readValue(); log('read ' + $('rch').selectedOptions[0].textContent + '  ' + hexDV(v)); } catch (e) { log('Read error: ' + errText(e)); }
 };
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n')); log('Log copied'); } catch { log('Copy blocked: select the log text and copy it by hand'); } };
 $('clear').onclick = () => { logLines = []; $('log').textContent = ''; };
