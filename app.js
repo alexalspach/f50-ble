@@ -73,7 +73,7 @@ const S = {
 const save = k => store.set(k, S[k]);
 
 /* Treadmill limits; replaced by 2AD4 / 2AD5 once read. F50 spec: 0.5–10 mph. */
-const range = { spMin: 0.5, spMax: 10, incMin: 0, incMax: 15, incStep: 0.5, known: false };
+const range = { spStep: 1, spMin: 0.5, spMax: 10, incMin: 0, incMax: 15, incStep: 0.5, known: false };
 
 const clampMph = mph => Math.round(Math.max(range.spMin, Math.min(mph, S.cap, range.spMax)) * 10) / 10;
 const clampInc = pct => Math.max(range.incMin, Math.min(roundTo(pct, range.incStep || 0.5), range.incMax));
@@ -241,7 +241,7 @@ async function readInfo() {
     const v = await link.ch.srange.readValue(); log('2AD4 read ' + hexDV(v));
     const a = v.getUint16(0, true) / 100, b = v.getUint16(2, true) / 100, c = v.getUint16(4, true) / 100;
     lines.push('Speed range: ' + a.toFixed(2) + '–' + b.toFixed(2) + ' km/h (' + (a / KMH).toFixed(1) + '–' + (b / KMH).toFixed(1) + ' mph), step ' + c.toFixed(2));
-    if (b > a) { range.spMin = Math.ceil(a / KMH * 10 - 1e-6) / 10; range.spMax = Math.floor(b / KMH * 10 + 1e-6) / 10; }
+    if (b > a) { range.spMin = Math.ceil(a / KMH * 10 - 1e-6) / 10; range.spMax = Math.floor(b / KMH * 10 + 1e-6) / 10; range.spStep = Math.round(c * 100) || 1; }
   } catch (e) { lines.push('2AD4 read failed: ' + errText(e)); }
   try {
     const v = await link.ch.irange.readValue(); log('2AD5 read ' + hexDV(v));
@@ -345,16 +345,18 @@ const why = r => r.error || RES[r.code] || 'no reply';
 function sendSpeed(mph) {
   if (!(mph > 0)) return null;
   if (mph > S.cap + 1e-9) { log('Blocked: ' + mph + ' mph is above the safety cap of ' + S.cap + ' mph'); return null; }
-  const v = Math.round(mph * KMH * 100);
-  return cp([0x02, ...le16(v)], 'Set speed ' + mph.toFixed(1) + ' mph (' + (v / 100).toFixed(2) + ' km/h)');
+  // Whole steps of the treadmill's own km/h increment. Sent once: the F50 often acts on a command
+  // without answering, and every accepted command beeps, so blind retries just make noise.
+  const v = Math.round(mph * KMH * 100 / range.spStep) * range.spStep;
+  return cp([0x02, ...le16(v)], 'Set speed ' + mph.toFixed(1) + ' mph (' + (v / 100).toFixed(2) + ' km/h)', false, 1);
 }
 function sendIncline(pct) {
-  return cp([0x03, ...le16(Math.round(pct * 10) & 0xFFFF)], 'Set incline ' + pct.toFixed(1) + '%');
+  return cp([0x03, ...le16(Math.round(pct * 10) & 0xFFFF)], 'Set incline ' + pct.toFixed(1) + '%', false, 1);
 }
 
 /* ───────── Workout engine ─────────
    states: idle → arming → (waiting) → running ⇄ paused → done → idle */
-const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', pauseAt: -1e9, chk: 0, chkSpd: null, chkInc: null };
+const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', pauseAt: -1e9, chk: 0, chkSpd: null, chkInc: null, resends: 0 };
 const active = () => ['arming', 'waiting', 'running', 'paused'].includes(W.state);
 let wake = null;
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch { /* unsupported */ } }
@@ -386,20 +388,22 @@ async function startWorkout() {
   else { W.state = 'waiting'; W.note = 'Press START on the treadmill console — the program takes over once the belt moves.'; render(); }
 }
 function begin() {
-  const first = W.idx < 0;
   W.state = 'running'; W.note = ''; W.last = performance.now();
   wakeOn();
-  cp([0x00], 'Request control', false, 1);   // the F50 answers this reliably only once the belt is started
   applySegment(Math.max(W.idx, 0), true);
-  // Some consoles ignore targets during their 3-2-1 start countdown; send them once more.
-  if (first) setTimeout(() => { if (W.state === 'running') applySegment(W.idx, true); }, 5000);
   render();
 }
+const measured = () => (live.spd == null ? '?' : (live.spd / KMH).toFixed(2)) + ' mph, ' + (live.inc == null ? '?' : live.inc.toFixed(1)) + '%';
 function applySegment(i, force = false) {
   W.idx = i; const s = W.segs[i];
-  W.chk = performance.now(); W.chkSpd = W.chkInc = null;
-  if (force || W.sent.mph !== s.mph) { sendSpeed(s.mph); W.sent.mph = s.mph; }
-  if (force || W.sent.inc !== s.inc) { sendIncline(s.inc); W.sent.inc = s.inc; }
+  W.chk = performance.now(); W.chkSpd = W.chkInc = null; W.resends = 0;
+  log('Segment ' + (i + 1) + ': target ' + s.mph.toFixed(1) + ' mph, ' + s.inc.toFixed(1) + '% (now ' + measured() + ')');
+  // Skip a target the treadmill is already sitting at (it rejects a no-change incline and beeps for the rest).
+  const spdThere = live.spd != null && Math.abs(live.spd / KMH - s.mph) < 0.06;
+  const incThere = live.inc != null && Math.abs(live.inc - s.inc) < 0.05;
+  if ((force || W.sent.mph !== s.mph) && !spdThere) sendSpeed(s.mph);
+  if ((force || W.sent.inc !== s.inc) && !incThere) sendIncline(s.inc);
+  W.sent.mph = s.mph; W.sent.inc = s.inc;
 }
 function setPaused(note) { if (W.state !== 'running') return; W.state = 'paused'; W.note = note || 'Paused'; render(); }
 async function pause() {
@@ -462,23 +466,23 @@ function handleStatus(op, param, dv) {
   else if (op === 3) { if (active()) alertMsg('Safety key pulled — workout ended.', true); finish('Safety key pulled', false); }
   else if (op === 4) {
     if (W.state === 'waiting' || W.state === 'paused') { clearAlert(); begin(); }
-    else if (W.state === 'running') applySegment(W.idx, true);
   } else if (op === 0xFF && active()) {
     alertMsg('The treadmill took back control. Trying to regain it — the belt keeps its current speed.', true);
     cp([0x00], 'Request control').then(r => { if (r.ok && W.state === 'running') { clearAlert(); applySegment(W.idx, true); } });
   }
 }
 
-/* If the belt or ramp is neither at its target nor moving toward it, the command was lost: send it again. */
+/* Safety net for a command the treadmill really did lose: if the belt or ramp is clearly off target
+   and has not moved for 6 s, send the target again — at most 3 times per segment. */
 function watchdog(now) {
   W.chk = now; const s = W.segs[W.idx];
   if (live.spd != null) {
     const m = live.spd / KMH;
-    if (Math.abs(m - s.mph) > 0.15 && W.chkSpd != null && Math.abs(m - W.chkSpd) < 0.05) { log('Speed is not moving toward ' + s.mph.toFixed(1) + ' mph — sending it again'); sendSpeed(s.mph); }
+    if (Math.abs(m - s.mph) > 0.25 && W.chkSpd != null && Math.abs(m - W.chkSpd) < 0.05 && W.resends < 3) { W.resends++; log('Belt is at ' + m.toFixed(2) + ' mph, not moving toward ' + s.mph.toFixed(1) + ' — sending speed again (' + W.resends + '/3)'); sendSpeed(s.mph); }
     W.chkSpd = m;
   }
   if (live.inc != null) {
-    if (Math.abs(live.inc - s.inc) > 0.6 && W.chkInc != null && Math.abs(live.inc - W.chkInc) < 0.2) { log('Incline is not moving toward ' + s.inc.toFixed(1) + '% — sending it again'); sendIncline(s.inc); }
+    if (Math.abs(live.inc - s.inc) > 0.6 && W.chkInc != null && Math.abs(live.inc - W.chkInc) < 0.2 && W.resends < 3) { W.resends++; log('Incline is at ' + live.inc.toFixed(1) + '%, not moving toward ' + s.inc.toFixed(1) + '% — sending incline again (' + W.resends + '/3)'); sendIncline(s.inc); }
     W.chkInc = live.inc;
   }
 }
