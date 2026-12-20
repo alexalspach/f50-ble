@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>F50 treadmill controller</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header class="row between">
+    <h1>F50</h1>
+    <div class="row">
+      <span id="state" class="mut">Not connected</span>
+      <button id="connect" class="pri">Connect</button>
+    </div>
+  </header>
+
+  <button id="stop" aria-label="Stop the belt">STOP</button>
+
+  <section id="alert" role="alert" hidden>
+    <span id="alertText"></span>
+    <button id="alertClose" aria-label="Dismiss">OK</button>
+  </section>
+
+  <section class="dial" aria-live="off">
+    <div><span>Speed</span><b id="spd">–</b><span>mph</span></div>
+    <div><span>Incline</span><b id="inc">–</b><span>%</span></div>
+    <div><span>Time</span><b id="time">0:00</b><span id="timeSub">elapsed</span></div>
+    <div><span>Distance</span><b id="dist">0.00</b><span>mi</span></div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" id="tabW" aria-selected="true">Workout</button>
+    <button role="tab" id="tabD" aria-selected="false">Diagnostics</button>
+  </nav>
+
+  <!-- ───────── Workout tab ───────── -->
+  <div id="viewW">
+    <section id="setup">
+      <h2>Pick a program</h2>
+      <div id="chips" class="chips"></div>
+      <p id="progNote" class="mut"></p>
+      <div id="chartSetup" class="chart"></div>
+      <p class="legend mut"><i class="sw sp"></i>speed <i class="sw in"></i>incline</p>
+      <div class="grid">
+        <label id="maxLabel">Max speed, mph<input id="max" type="number" inputmode="decimal" step="0.1" min="0.5" max="10"></label>
+        <label id="minLabel">Total time, min<input id="minutes" type="number" inputmode="numeric" step="1" min="5" max="180"></label>
+      </div>
+      <p id="progStats" class="mut mono"></p>
+      <button id="go" class="pri big">Start workout</button>
+      <details>
+        <summary>Safety cap and incline scale</summary>
+        <div class="grid">
+          <label>Safety cap, mph<input id="cap" type="number" inputmode="decimal" step="0.5" min="1" max="10"></label>
+          <label>1 incline level = %<input id="ppl" type="number" inputmode="decimal" step="0.05" min="0.1" max="3"></label>
+        </div>
+        <p class="mut">No speed command above the cap is ever sent. Programs use the console's incline levels 0–12; the scale converts a level to percent grade.</p>
+      </details>
+      <details id="customBox">
+        <summary>Custom workouts</summary>
+        <label>Name<input id="cName" placeholder="Sprint intervals"></label>
+        <label>One segment per line: minutes, mph, incline %
+<textarea id="cText" class="mono" rows="7" placeholder="3 2.5 0
+1 5.0 1
+2 3.0 1
+1 5.0 1
+2 3.0 1
+3 2.5 0"></textarea></label>
+        <div class="row"><button id="cSave">Save</button><button id="cDel">Delete</button></div>
+        <p class="mut">Custom workouts use the speeds as written (still limited by the safety cap). Tap a saved one above to edit it.</p>
+      </details>
+    </section>
+
+    <section id="run" hidden>
+      <div class="row between"><h2 id="runName"></h2><span id="segNo" class="mut"></span></div>
+      <p id="runNote" class="mut"></p>
+      <div class="count"><span class="mut">Next change in</span><b id="countdown">0:00</b></div>
+      <div class="grid targets">
+        <div><span class="mut">Now</span><b id="nowT">–</b></div>
+        <div><span class="mut">Next</span><b id="nextT">–</b></div>
+      </div>
+      <div id="chartRun" class="chart"></div>
+      <div class="row"><button id="pause" class="big">Pause</button></div>
+    </section>
+
+    <section id="summary" hidden>
+      <h2>Workout summary</h2>
+      <pre id="sumText" class="mono"></pre>
+      <div class="row"><button id="sumCopy">Copy</button><button id="sumDone" class="pri">Done</button></div>
+    </section>
+
+    <section id="histBox" hidden>
+      <h2>History</h2>
+      <div id="hist" class="mono mut"></div>
+    </section>
+  </div>
+
+  <!-- ───────── Diagnostics tab ───────── -->
+  <div id="viewD" hidden>
+    <section>
+      <h2>What the treadmill says it supports</h2>
+      <div id="feat" class="mono mut pre">Connect to read 2ACC, 2AD4 and 2AD5.</div>
+    </section>
+    <section>
+      <h2>Manual control</h2>
+      <div class="row" style="margin-bottom:10px">
+        <button id="req">Request control (00)</button>
+        <button id="start">Start / resume (07)</button>
+        <button id="mpause">Pause (08 02)</button>
+        <button id="reset">Reset (01)</button>
+      </div>
+      <div class="grid">
+        <label>Speed, mph<input id="sp" type="number" inputmode="decimal" step="0.1" min="0.5" max="10" value="1.2"></label>
+        <label>Incline, %<input id="ip" type="number" inputmode="decimal" step="0.5" min="0" max="15" value="1"></label>
+        <button id="setsp">Set speed (02)</button>
+        <button id="setip">Set incline (03)</button>
+      </div>
+    </section>
+    <section>
+      <h2>Raw write</h2>
+      <div class="grid">
+        <select id="rch" aria-label="Characteristic"></select>
+        <input id="rhex" class="mono" placeholder="hex bytes, e.g. 02 C8 00" aria-label="Hex bytes">
+      </div>
+      <div class="row" style="margin-top:8px"><button id="rsend">Write</button><button id="rread">Read</button></div>
+    </section>
+    <section>
+      <div class="row between" style="margin-bottom:8px">
+        <h2 style="margin:0">Log</h2>
+        <div class="row"><button id="copy">Copy log</button><button id="clear">Clear</button></div>
+      </div>
+      <pre id="log" class="mono"></pre>
+    </section>
+  </div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
