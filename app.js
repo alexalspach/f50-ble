@@ -151,9 +151,10 @@ async function connect() {
   if (DEMO) { startDemo(); return; }
   if (!navigator.bluetooth) { alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge.'); return; }
   try {
+    if (await rejoin()) { clearAlert(); return; }
     setState('Choosing device…');
-    link.dev = await chooseDevice();
-    link.dev.addEventListener('gattserverdisconnected', onDisconnect);
+    const dev = await chooseDevice();
+    if (dev !== link.dev) { link.dev = dev; dev.addEventListener('gattserverdisconnected', onDisconnect); }
     setState('Connecting…'); log('Connecting to ' + (link.dev.name || 'device'));
     await setupGatt();
     clearAlert();
@@ -163,6 +164,37 @@ async function connect() {
     if (name === 'SecurityError') alertMsg('Bluetooth is blocked inside this frame. Open the page on its own in Bluefy (iPhone) or Chrome/Edge (Mac or PC).');
     else if (name !== 'NotFoundError' && !/cancel/i.test(msg)) alertMsg('Could not connect (failed while ' + step + '): ' + msg + '. Is the SOLE+ app closed? The Diagnostics log has the details.');
   }
+}
+
+/* A treadmill that another app (SOLE+) is already connected to stops advertising, so the
+   picker cannot find it. A device this page already knows can be opened without scanning,
+   and iOS lets two apps on one phone share the link. Try that first, with a time limit
+   because the attempt never ends on its own when the treadmill is out of reach. */
+async function rejoin() {
+  let devs = link.dev ? [link.dev] : [];
+  if (!devs.length && navigator.bluetooth.getDevices) {
+    try { devs = (await navigator.bluetooth.getDevices()).filter(d => /^F50/i.test(d.name || '')); log('Browser remembers ' + devs.length + ' treadmill(s)'); }
+    catch (e) { log('Could not list remembered devices: ' + errText(e)); }
+  }
+  for (const dev of devs) {
+    setState('Rejoining…'); log('Trying ' + (dev.name || 'remembered device') + ' without scanning');
+    const had = link.dev; link.dev = dev;
+    try {
+      await Promise.race([setupGatt(), sleep(8000).then(() => { throw new Error('no answer in 8 s'); })]);
+      if (dev !== had) dev.addEventListener('gattserverdisconnected', onDisconnect);
+      log('Joined without scanning'); return true;
+    } catch (e) {
+      log('  could not rejoin while ' + step + ': ' + errText(e));
+      try { dev.gatt.disconnect(); } catch { /* not connected */ }
+      link.connected = false; $('connect').hidden = false; link.dev = had;
+    }
+  }
+  return false;
+}
+function release() {
+  if (!link.connected || DEMO) return;
+  if (active()) { alertMsg('Stop the workout before disconnecting.'); return; }
+  log('Disconnecting on request (the page still remembers the treadmill)'); link.dev.gatt.disconnect();
 }
 
 /* Browsers differ in which request shapes they accept (Bluefy rejects some outright),
@@ -590,6 +622,7 @@ function render() {
 
 /* ───────── Wiring ───────── */
 $('connect').onclick = connect;
+$('release').onclick = release;
 $('stop').onclick = () => {
   if (link.connected) cp([0x08, 0x01], 'STOP', true);
   else alertMsg('Not connected — use STOP on the treadmill console.', true);
