@@ -151,13 +151,13 @@ async function connect() {
   if (DEMO) { startDemo(); return; }
   if (!navigator.bluetooth) { alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge.'); return; }
   try {
-    if (await rejoin()) { clearAlert(); return; }
+    if (await rejoin()) { clearAlert(); linked(); return; }
     setState('Choosing device…');
     const dev = await chooseDevice();
     if (dev !== link.dev) { link.dev = dev; dev.addEventListener('gattserverdisconnected', onDisconnect); }
     setState('Connecting…'); log('Connecting to ' + (link.dev.name || 'device'));
     await setupGatt();
-    clearAlert();
+    clearAlert(); linked();
   } catch (e) {
     const name = e && e.name, msg = errText(e);
     setState('Not connected'); log('Error while ' + step + ': ' + (name ? name + ': ' : '') + msg);
@@ -197,6 +197,50 @@ function release() {
   log('Disconnecting on request (the page still remembers the treadmill)'); link.dev.gatt.disconnect();
 }
 
+/* ───────── Guided set-up for sharing the treadmill with SOLE+ ─────────
+   Proven order on iOS: this page connects once (so Bluefy holds the device), lets go,
+   SOLE+ connects, then this page reopens the same device without scanning.
+   step: 0 not started · 1 finding the treadmill · 2 SOLE+'s turn · 3 both connected */
+const G = { step: 0, msg: '', busy: false };
+function linked() { if (G.step === 2) { G.step = 3; G.msg = ''; store.set('guide', 0); } renderGuide(); }
+async function guideNext() {
+  if (G.busy) return;
+  G.msg = '';
+  if (G.step === 2) return guideJoin();
+  if (!link.connected) {
+    G.step = 1; renderGuide();
+    await connect();
+    if (!link.connected) { G.step = 0; G.msg = 'No treadmill connected. Make sure SOLE+ is fully closed and the console is awake, then try again.'; renderGuide(); return; }
+  }
+  if (active()) return;
+  G.step = 2; store.set('guide', Date.now());
+  release(); clearAlert(); renderGuide();
+}
+async function guideJoin() {
+  if (!link.dev) { G.step = 0; G.msg = 'This page no longer holds the treadmill. Close SOLE+ and start again.'; renderGuide(); return; }
+  G.busy = true; renderGuide();
+  const ok = link.connected || await rejoin();
+  G.busy = false;
+  if (ok) {
+    G.step = 3; store.set('guide', 0); clearAlert();
+    // Guess, from timing: joining a link SOLE+ already holds is near-instant, a fresh link takes over a second.
+    G.msg = link.openMs > 400 ? 'Joined, but it took ' + Math.round(link.openMs) + ' ms, which looks like a fresh connection. If SOLE+ does not show the treadmill as connected, tap Start over.' : '';
+  } else G.msg = 'Could not join. Check that SOLE+ shows the treadmill as connected, then tap Join again.';
+  renderGuide();
+}
+function renderGuide() {
+  const el = $('guide'); el.hidden = DEMO || W.state !== 'idle' || !navigator.bluetooth;
+  if (el.hidden) return;
+  const cur = G.step < 2 ? [0] : G.step === 2 ? [1, 2] : [];
+  [...$('gSteps').children].forEach((li, i) => { li.className = cur.includes(i) ? 'cur' : (G.step === 3 || i < cur[0]) ? 'done' : ''; });
+  const b = $('gGo'); b.hidden = G.step === 3; b.disabled = G.busy || G.step === 1;
+  b.textContent = G.step === 1 ? 'Finding…' : G.step === 2 ? (G.busy ? 'Joining…' : 'Join') : link.connected ? 'Next: hand over to SOLE+' : 'Find treadmill';
+  $('gReset').hidden = G.step < 2;
+  $('gDone').hidden = G.step !== 3 || !!G.msg;
+  $('gSteps').hidden = G.step === 3;
+  $('gMsg').textContent = G.msg; $('gMsg').hidden = !G.msg;
+}
+
 /* Browsers differ in which request shapes they accept (Bluefy rejects some outright),
    so try progressively simpler ones. A cancelled picker ends the chain. */
 const uuid16 = n => '0000' + n.toString(16).padStart(4, '0') + '-0000-1000-8000-00805f9b34fb';
@@ -221,7 +265,9 @@ async function chooseDevice() {
 
 async function setupGatt() {
   at('opening the Bluetooth link');
+  const t0 = performance.now();
   const srv = await link.dev.gatt.connect();
+  link.openMs = performance.now() - t0;
   at('finding the fitness machine service (1826)');
   const svc = await srv.getPrimaryService(uuid16(FTMS));
   at('finding characteristics');
@@ -287,7 +333,8 @@ async function readInfo() {
 }
 
 function onDisconnect() {
-  link.connected = false; setState('Disconnected'); log('Disconnected'); $('connect').hidden = false;
+  link.connected = false; setState(G.step === 2 ? 'Waiting for SOLE+' : 'Disconnected'); log('Disconnected'); $('connect').hidden = false;
+  if (G.step === 3 && !active()) { G.step = 2; G.msg = 'The connection dropped. Tap Join to get it back.'; }
   if (active()) {
     W.state = 'paused'; W.note = 'Bluetooth lost';
     alertMsg('BLUETOOTH LOST — the belt keeps its last speed. Use STOP on the treadmill console if you need to stop. Trying to reconnect…', true);
@@ -395,7 +442,7 @@ function sendIncline(pct) {
 
 /* ───────── Workout engine ─────────
    states: idle → arming → (waiting) → running ⇄ paused → done → idle */
-const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', pauseAt: -1e9, chk: 0, chkSpd: null, chkInc: null, resends: 0 };
+const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', pauseAt: -1e9, chk: 0, chkSpd: null, chkInc: null, resends: 0, trS: '', trI: '', trAt: -1, chartKey: '' };
 const active = () => ['arming', 'waiting', 'running', 'paused'].includes(W.state);
 let wake = null;
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch { /* unsupported */ } }
@@ -414,7 +461,7 @@ async function startWorkout() {
   if (!link.connected) { alertMsg('Connect to the treadmill first.'); return; }
   const segs = buildSegments(S.program);
   if (!segs.length) { alertMsg('This workout has no segments yet.'); return; }
-  Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), dist0: null, distInt: 0, sent: {}, fastWarned: false, startedAt: new Date(), note: 'Asking the treadmill for control…' });
+  Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), dist0: null, distInt: 0, sent: {}, fastWarned: false, scale: null, trS: '', trI: '', trAt: -1, chartKey: '', startedAt: new Date(), note: 'Asking the treadmill for control…' });
   clearAlert(); render();
   const rc = await cp([0x00], 'Request control', false, 1);
   if (W.state !== 'arming') return;
@@ -499,6 +546,9 @@ function handleStatus(op, param, dv) {
   if (op === 5 && dv?.byteLength >= 3) s += ' to ' + (dv.getUint16(1, true) / 100).toFixed(2) + ' km/h';
   if (op === 6 && dv?.byteLength >= 3) s += ' to ' + (dv.getInt16(1, true) / 10).toFixed(1) + '%';
   log(s);
+  // The F50 often sends the status change but not the control-point reply (seen on Start and Stop).
+  // The status proves the command worked, so it settles the wait and saves the repeat sends.
+  if (cpWaiter && ((op === 4 && cpWaiter.op === 7) || (op === 2 && cpWaiter.op === 8))) { log('  (status counts as the reply)'); cpWaiter.res(1); }
   // The F50 reports a full stop (02 01) even when asked to pause, so a stop right after our own Pause counts as a pause.
   if (op === 2 && (param === 2 || performance.now() - W.pauseAt < 8000)) setPaused('Paused');
   else if (op === 2) finish('Stopped', false);
@@ -536,6 +586,7 @@ function tick() {
     W.elapsed += dt;
     if (live.spd != null) W.distInt += live.spd / 3.6 * dt / 1000;
     if (W.elapsed >= W.total * 1000) { W.elapsed = W.total * 1000; finish('Completed', true); return; }
+    sample();
     const i = segIndex(W.elapsed / 1000);
     if (i !== W.idx) applySegment(i);
     else if (now - W.chk > 6000) watchdog(now);
@@ -545,18 +596,34 @@ function tick() {
 setInterval(tick, 250);
 
 /* ───────── Rendering ───────── */
-function chartSVG(segs, cur = -1, posSec = null) {
-  const total = segs.reduce((a, s) => a + s.dur, 0) || 1, H = 100;
+/* Chart geometry, shared by the program bars and the live trace so both use one scale. */
+const CH = 100;
+function chartScale(segs) {
+  const total = segs.reduce((a, s) => a + s.dur, 0) || 1;
   const maxS = Math.max(...segs.map(s => s.mph), 1), maxI = Math.max(...segs.map(s => s.inc), 4);
+  return { total, x: sec => sec / total * 1000, ySp: mph => Math.max(1, CH - mph / maxS * (CH - 6)), yIn: inc => Math.max(1, CH - inc / maxI * (CH - 10) - 2), hSp: mph => Math.max(4, mph / maxS * (CH - 6)) };
+}
+/* One point of measured speed and incline per second of workout time, kept as ready-made polyline text. */
+function sample() {
+  const sec = W.elapsed / 1000, n = Math.floor(sec);
+  if (n <= W.trAt || live.spd == null) return;
+  W.trAt = n;
+  const c = W.scale ||= chartScale(W.segs), x = c.x(sec).toFixed(1);
+  W.trS += x + ',' + c.ySp(live.spd / KMH).toFixed(1) + ' ';
+  if (live.inc != null) W.trI += x + ',' + c.yIn(live.inc).toFixed(1) + ' ';
+}
+function chartSVG(segs, cur = -1, posSec = null, trace = null) {
+  const c = chartScale(segs), H = CH;
   let x = 0, bars = '', pts = '';
   segs.forEach((s, i) => {
-    const w = s.dur / total * 1000, h = Math.max(4, s.mph / maxS * (H - 6)), y = H - s.inc / maxI * (H - 10) - 2;
+    const w = s.dur / c.total * 1000, h = c.hSp(s.mph), y = c.yIn(s.inc);
     bars += `<rect class="bar${i < cur ? ' done' : i === cur ? ' cur' : ''}" x="${(x + 1).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${Math.max(1, w - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="2"/>`;
     pts += `${x.toFixed(1)},${y.toFixed(1)} ${(x + w).toFixed(1)},${y.toFixed(1)} `;
     x += w;
   });
-  const pos = posSec == null ? '' : `<line class="pos" x1="${(posSec / total * 1000).toFixed(1)}" x2="${(posSec / total * 1000).toFixed(1)}" y1="0" y2="${H}"/>`;
-  return `<svg viewBox="0 0 1000 ${H}" preserveAspectRatio="none" role="img" aria-label="Speed and incline profile">${bars}<polyline class="incl" points="${pts}"/>${pos}</svg>`;
+  const pos = posSec == null ? '' : `<line class="pos" x1="${c.x(posSec).toFixed(1)}" x2="${c.x(posSec).toFixed(1)}" y1="0" y2="${H}"/>`;
+  const tr = trace ? `<polyline class="tr in" points="${trace.i}"/><polyline class="tr sp" points="${trace.s}"/>` : '';
+  return `<svg viewBox="0 0 1000 ${H}" preserveAspectRatio="none" role="img" aria-label="Speed and incline profile">${bars}<polyline class="incl${trace ? ' plan' : ''}" points="${pts}"/>${tr}${pos}</svg>`;
 }
 
 function renderSetup() {
@@ -603,7 +670,8 @@ function renderRun() {
   $('segNo').textContent = 'Segment ' + (i + 1) + ' of ' + W.segs.length;
   $('countdown').textContent = fmtTime(segEnd(i) - sec);
   $('nowT').textContent = tgt(W.segs[i]); $('nextT').textContent = tgt(W.segs[i + 1]);
-  $('chartRun').innerHTML = chartSVG(W.segs, i, sec);
+  const key = Math.floor(sec) + ':' + i;                 // redraw once a second, not on every tick
+  if (key !== W.chartKey) { W.chartKey = key; $('chartRun').innerHTML = chartSVG(W.segs, i, sec, { s: W.trS, i: W.trI }); }
 }
 function render() {
   $('setup').hidden = W.state !== 'idle';
@@ -617,12 +685,15 @@ function render() {
     b.classList.toggle('pri', W.state === 'paused');
     renderRun();
   }
-  if (W.state === 'done') $('sumText').textContent = W.summary;
+  if (W.state === 'done') { $('sumText').textContent = W.summary; $('chartSum').innerHTML = W.segs.length ? chartSVG(W.segs, W.idx, W.elapsed / 1000, { s: W.trS, i: W.trI }) : ''; }
+  renderGuide();
 }
 
 /* ───────── Wiring ───────── */
 $('connect').onclick = connect;
 $('release').onclick = release;
+$('gGo').onclick = guideNext;
+$('gReset').onclick = () => { G.step = 0; G.msg = ''; G.busy = false; store.set('guide', 0); renderGuide(); };
 $('stop').onclick = () => {
   if (link.connected) cp([0x08, 0x01], 'STOP', true);
   else alertMsg('Not connected — use STOP on the treadmill console.', true);
@@ -678,5 +749,8 @@ $('copy').onclick = async () => { try { await navigator.clipboard.writeText(logL
 $('clear').onclick = () => { logLines = []; $('log').textContent = ''; };
 
 log('Browser: ' + navigator.userAgent);
+// A reload in the middle of the SOLE+ set-up loses the treadmill; say so instead of leaving the user guessing.
+if (Date.now() - store.get('guide', 0) < 15 * 60e3) G.msg = 'The page reloaded while SOLE+ was connecting, so it lost the treadmill. Close SOLE+ and start again.';
+store.set('guide', 0);
 if (!DEMO && !('bluetooth' in navigator)) alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge. Add ?demo to the address to try the app with a simulated treadmill.');
 render();

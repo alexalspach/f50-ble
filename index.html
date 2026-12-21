@@ -7,7 +7,7 @@
 <title>F50 treadmill controller</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <main>
@@ -40,6 +40,18 @@
 
   <!-- ───────── Workout tab ───────── -->
   <div id="viewW">
+    <section id="guide" hidden>
+      <h2>Record in SOLE+ as well</h2>
+      <ol id="gSteps" class="steps">
+        <li>Close SOLE+ completely. Tap <b>Find treadmill</b> and choose F50.</li>
+        <li>This app lets go of the treadmill. Open SOLE+ and connect it there.</li>
+        <li>Switch back to Bluefy without reloading the page, then tap <b>Join</b>.</li>
+      </ol>
+      <p id="gDone" hidden>Both apps are connected. Start a program below; SOLE+ records while this app drives.</p>
+      <p id="gMsg" class="mut" hidden></p>
+      <div class="row"><button id="gGo" class="pri">Find treadmill</button><button id="gReset" hidden>Start over</button></div>
+    </section>
+
     <section id="setup">
       <h2>Pick a program</h2>
       <div id="chips" class="chips"></div>
@@ -85,12 +97,14 @@
         <div><span class="mut">Next</span><b id="nextT">–</b></div>
       </div>
       <div id="chartRun" class="chart"></div>
+      <p class="legend mut"><i class="ln sp"></i>actual speed <i class="ln in"></i>actual incline <i class="sw sp"></i>planned speed <i class="ln in dash"></i>planned incline</p>
       <div class="row"><button id="pause" class="big">Pause</button></div>
     </section>
 
     <section id="summary" hidden>
       <h2>Workout summary</h2>
       <pre id="sumText" class="mono"></pre>
+      <div id="chartSum" class="chart"></div>
       <div class="row"><button id="sumCopy">Copy</button><button id="sumDone" class="pri">Done</button></div>
     </section>
 
@@ -139,6 +153,6 @@
     </section>
   </div>
 </main>
-<script src="app.js?v=8"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

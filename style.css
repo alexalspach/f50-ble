@@ -47,11 +47,21 @@ summary{cursor:pointer;min-height:32px}
 .chart{margin:10px 0 2px}
 .chart svg{display:block;width:100%;height:120px}
 .chart .bar{fill:var(--line)}
-.chart .bar.done{fill:var(--mut)}
+.chart .bar.done{fill:color-mix(in srgb,var(--mut) 45%,var(--line))}
 .chart .bar.cur{fill:var(--acc)}
 .chart .incl{fill:none;stroke:var(--inc);stroke-width:2;vector-effect:non-scaling-stroke}
 .chart .pos{stroke:var(--ink);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.chart .incl.plan{stroke-dasharray:4 3;opacity:.55}
+.chart .tr{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.chart .tr.sp{stroke:var(--ink)}
+.chart .tr.in{stroke:var(--inc)}
 .legend{margin:0 0 8px}
+.ln{display:inline-block;width:16px;border-top:2px solid var(--ink);vertical-align:4px;margin:0 4px 0 8px}
+.ln.in{border-color:var(--inc)}.ln.dash{border-top-style:dashed;opacity:.55}
+.steps{margin:0 0 10px;padding-left:22px;color:var(--mut)}
+.steps li{margin:6px 0}
+.steps li.cur{color:var(--ink)}
+.steps li.done{list-style-type:"✓  "}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin:0 4px 0 8px}
 .sw.sp{background:var(--mut)}.sw.in{background:var(--inc)}
 
@@ -65,3 +75,26 @@ summary{cursor:pointer;min-height:32px}
 #hist div{padding:6px 0;border-top:1px solid var(--line)}
 #hist div:first-child{border-top:0}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Wide screens (iPad mini landscape is 1133 × 744): controls on the left, the program on the right, no scrolling during a run. */
+@media (min-width:900px){
+  main{max-width:1240px;display:grid;grid-template-columns:320px minmax(0,1fr);grid-template-rows:repeat(5,auto) 1fr;column-gap:16px;align-items:start;padding-top:8px}
+  main>*{grid-column:1}
+  main>#viewW,main>#viewD{grid-column:2;grid-row:1/-1}
+  main section{margin:8px 0}
+  #viewW>section:first-child,#viewD>section:first-child{margin-top:0}
+  #stop{position:static;min-height:96px;font-size:30px}
+  #alert.loud{position:static}
+  .dial{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dial b{font-size:44px}
+  .chips{grid-template-columns:repeat(12,minmax(0,1fr))}
+  .chart svg{height:clamp(140px,34vh,300px)}
+  #setup .chart svg{height:clamp(110px,20vh,200px)}
+  #run .chart svg{height:clamp(160px,calc(100vh - 370px),420px)}
+  #run{display:grid;grid-template-columns:1fr 1fr;column-gap:16px;align-items:center}
+  #run>*{grid-column:1/-1}
+  #run>.count{grid-column:1;margin:0}
+  #run>.targets{grid-column:2}
+  .count b{font-size:72px}
+  #log{max-height:50vh}
+}

@@ -8,7 +8,7 @@ A phone-first web app that drives a Sole F50 treadmill over Bluetooth: pick a pr
 - **Mac / PC / Android:** Chrome or Edge.
 - **No treadmill handy:** add `?demo` for a simulated treadmill (`?demo&x=30` runs the clock 30× faster).
 
-Close the SOLE+ app first — the treadmill accepts one Bluetooth connection at a time.
+To control the treadmill from this app alone, close the SOLE+ app first. To have SOLE+ record the workout as well, use the "Record in SOLE+ as well" steps on the Workout tab: this app connects, lets go, SOLE+ connects, then this app rejoins the same link without scanning (the treadmill stops advertising once anything is connected, so order matters, and the page must not be reloaded in between).
 
 ## What it does
 
@@ -39,6 +39,10 @@ Files: `index.html` (markup), `style.css`, `app.js` (everything else).
 
 ## Status
 
-Verified against the built-in simulator only. Not yet confirmed on a real F50 — whether its firmware accepts FTMS control commands is the first thing to test (Diagnostics tab → Request control → Start → Set speed).
+Confirmed on a real Sole F50 (2026) from Bluefy 3.9.3 on iOS 18: connect, Start, Stop, speed targets and sharing the link with SOLE+ all work. Incline targets above 0 % are not yet confirmed on the treadmill.
 
-Program tables were transcribed from the 2026 F50 owner's manual; spot-check before relying on exact values.
+Findings from the real treadmill:
+
+- With the console in miles, the F50 reads the FTMS target speed as 0.01 mph, not the 0.01 km/h the spec says, while still reporting speed in km/h. The app sends mph by default; a setting switches to km/h.
+- The F50 often carries out a command without sending the control-point reply. The machine-status notification is treated as the reply for Start and Stop.
+- Bluefy rejects a remembered device after a page reload (error `2`), so rejoining only works for a device opened earlier on the same page.
