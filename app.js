@@ -23,7 +23,8 @@ const le16 = v => [v & 255, (v >> 8) & 255];
 
 /* ───────── Built-in programs (2026 F50 manual) ─────────
    24 steps each: 3 warm-up, 18 program, 3 cool-down.
-   speed = % of the chosen max speed, incline = console level 0–12. */
+   speed = % of the chosen max speed, incline = console level 0–12.
+   All 24 rows checked value by value against the table on pages 19–20 of 2026_F50_OM.pdf (2026-12-20). */
 const PROGRAM_CSV = `P1,speed,20,30,40,50,63,75,75,75,88,75,88,88,100,75,88,75,88,88,75,63,50,40,30,20
 P1,incline,0,0,0,0,1,2,3,4,3,4,4,5,3,4,3,4,5,3,1,1,0,0,0,0
 P2,speed,20,30,40,50,63,63,100,100,100,100,100,100,100,100,100,100,100,88,75,63,50,40,30,20
@@ -65,6 +66,7 @@ const S = {
   cap: store.get('cap', 4),                 // hard speed limit, mph
   max: store.get('max', 4),                 // program max speed, mph
   minutes: store.get('minutes', 30),
+  rounds: store.get('rounds', 1),           // times through the 18 working segments
   ppl: store.get('ppl', 1),                 // percent grade per console incline level
   pplUser: store.get('pplUser', false),     // true once the user typed their own scale
   units: store.get('units', 'mph'),          // unit the treadmill reads speed commands in (see speedRaw)
@@ -90,16 +92,25 @@ function parseCustom(text) {
   return segs;
 }
 const customOf = id => S.custom.find(c => 'C:' + c.name === id);
+/* Built-in programs follow the console: the manual says each starts with a 3-minute warm-up, so the three
+   warm-up steps are a minute each; the three cool-down steps are assumed to match. The 18 working segments
+   share the rest of the time, and can be run through more than once for a longer session. */
+const EDGE = 60, WORK = 18, MIN_WORK = 20;                       // seconds per warm-up/cool-down step · segments · shortest segment
+const minMinutes = rounds => Math.ceil((6 * EDGE + WORK * rounds * MIN_WORK) / 60);
 function buildSegments(id) {
   const p = PROGRAMS[id];
   if (p) {
-    const dur = S.minutes * 60 / p.speed.length;
-    return p.speed.map((pct, i) => ({ dur, mph: clampMph(S.max * pct / 100), inc: levelToPct(p.incline[i]) }));
+    const step = i => ({ mph: clampMph(S.max * p.speed[i] / 100), inc: levelToPct(p.incline[i]) });
+    const r = S.rounds, work = Math.max(MIN_WORK, (S.minutes * 60 - 6 * EDGE) / (WORK * r)), out = [];
+    for (let i = 0; i < 3; i++) out.push({ dur: EDGE, ...step(i), tag: 'Warm-up ' + (i + 1) + ' of 3' });
+    for (let k = 0; k < r; k++) for (let i = 0; i < WORK; i++) out.push({ dur: work, ...step(3 + i), tag: (r > 1 ? 'Round ' + (k + 1) + ' of ' + r + ' · s' : 'S') + 'egment ' + (i + 1) + ' of ' + WORK });
+    for (let i = 0; i < 3; i++) out.push({ dur: EDGE, ...step(21 + i), tag: 'Cool-down ' + (i + 1) + ' of 3' });
+    return out;
   }
   const c = customOf(id);
   return c ? parseCustom(c.text) : [];
 }
-const programName = id => PROGRAMS[id] ? id + ' — ' + NOTES[id] : id.slice(2);
+const programName = id => PROGRAMS[id] ? id + (S.rounds > 1 ? ' ×' + S.rounds : '') + ' — ' + NOTES[id] : id.slice(2);
 
 /* ───────── Log / alerts ───────── */
 let logLines = [];
@@ -640,14 +651,15 @@ function renderSetup() {
   }
   const builtin = !!PROGRAMS[S.program];
   S.max = Math.min(S.max, S.cap);
-  $('max').value = S.max; $('max').max = S.cap; $('minutes').value = S.minutes; $('cap').value = S.cap; $('ppl').value = S.ppl; $('units').value = S.units;
-  $('max').disabled = $('minutes').disabled = !builtin;
+  if (builtin) S.minutes = Math.max(S.minutes, minMinutes(S.rounds));
+  $('max').value = S.max; $('max').max = S.cap; $('minutes').value = S.minutes; $('minutes').min = minMinutes(S.rounds); $('rounds').value = S.rounds; $('cap').value = S.cap; $('ppl').value = S.ppl; $('units').value = S.units;
+  $('max').disabled = $('minutes').disabled = $('rounds').disabled = !builtin;
   const segs = buildSegments(S.program);
   $('progNote').textContent = builtin ? NOTES[S.program] : 'Custom workout';
   $('chartSetup').innerHTML = segs.length ? chartSVG(segs) : '';
   const total = segs.reduce((a, s) => a + s.dur, 0);
   $('progStats').textContent = segs.length
-    ? fmtTime(total) + ' · ' + segs.length + ' segments' + (builtin ? ' of ' + fmtTime(segs[0].dur) : '') + ' · ' + Math.min(...segs.map(s => s.mph)).toFixed(1) + '–' + Math.max(...segs.map(s => s.mph)).toFixed(1) + ' mph · incline to ' + Math.max(...segs.map(s => s.inc)).toFixed(1) + '%'
+    ? fmtTime(total) + ' · ' + (builtin ? '3:00 warm-up, ' + (S.rounds > 1 ? S.rounds + ' × ' : '') + WORK + ' segments of ' + fmtTime(segs[3].dur) + ', 3:00 cool-down' : segs.length + ' segments') + ' · ' + Math.min(...segs.map(s => s.mph)).toFixed(1) + '–' + Math.max(...segs.map(s => s.mph)).toFixed(1) + ' mph · incline to ' + Math.max(...segs.map(s => s.inc)).toFixed(1) + '%'
     : 'No valid segments.';
   $('go').textContent = link.connected ? 'Start workout' : 'Connect to start';
   const h = store.get('history', []);
@@ -667,7 +679,7 @@ function renderRun() {
   $('time').textContent = fmtTime(sec);
   $('timeSub').textContent = fmtTime(W.total - sec) + ' left';
   $('dist').textContent = (distance() / M_PER_MI).toFixed(2);
-  $('segNo').textContent = 'Segment ' + (i + 1) + ' of ' + W.segs.length;
+  $('segNo').textContent = W.segs[i].tag || 'Segment ' + (i + 1) + ' of ' + W.segs.length;
   $('countdown').textContent = fmtTime(segEnd(i) - sec);
   $('nowT').textContent = tgt(W.segs[i]); $('nextT').textContent = tgt(W.segs[i + 1]);
   const key = Math.floor(sec) + ':' + i;                 // redraw once a second, not on every tick
@@ -707,7 +719,8 @@ $('sumDone').onclick = () => { W.state = 'idle'; $('sumCopy').textContent = 'Cop
 
 const num = (id, lo, hi, fallback) => { const v = parseFloat($(id).value); return isNaN(v) ? fallback : Math.max(lo, Math.min(hi, v)); };
 $('max').onchange = () => { S.max = num('max', 0.5, S.cap, S.max); save('max'); renderSetup(); };
-$('minutes').onchange = () => { S.minutes = Math.round(num('minutes', 5, 180, S.minutes)); save('minutes'); renderSetup(); };
+$('minutes').onchange = () => { S.minutes = Math.round(num('minutes', minMinutes(S.rounds), 240, S.minutes)); save('minutes'); renderSetup(); };
+$('rounds').onchange = () => { S.rounds = Math.max(1, Math.min(4, parseInt($('rounds').value) || 1)); save('rounds'); renderSetup(); save('minutes'); };
 $('cap').onchange = () => { S.cap = num('cap', 1, 10, S.cap); save('cap'); S.max = Math.min(S.max, S.cap); save('max'); renderSetup(); };
 $('units').onchange = () => { S.units = $('units').value === 'kmh' ? 'kmh' : 'mph'; save('units'); };
 $('ppl').onchange = () => { S.ppl = num('ppl', 0.1, 3, S.ppl); S.pplUser = true; save('ppl'); save('pplUser'); renderSetup(); };

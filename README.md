@@ -37,6 +37,10 @@ Standard Bluetooth Fitness Machine Service (FTMS, `0x1826`):
 
 Files: `index.html` (markup), `style.css`, `app.js` (everything else).
 
+## Program timing
+
+The P1–P12 values were checked against the table on pages 19–20 of the 2026 F50 owner's manual. As on the console, a program starts with a 3-minute warm-up (three 1-minute steps); the app assumes the three cool-down steps are also a minute each. The 18 working segments share the rest of the chosen time and can be run through up to four times for a longer session.
+
 ## Status
 
 Confirmed on a real Sole F50 (2026) from Bluefy 3.9.3 on iOS 18: connect, Start, Stop, speed targets and sharing the link with SOLE+ all work. Incline targets above 0 % are not yet confirmed on the treadmill.

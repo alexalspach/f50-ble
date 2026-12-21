@@ -7,7 +7,7 @@
 <title>F50 treadmill controller</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <main>
@@ -60,7 +60,8 @@
       <p class="legend mut"><i class="sw sp"></i>speed <i class="sw in"></i>incline</p>
       <div class="grid">
         <label id="maxLabel">Max speed, mph<input id="max" type="number" inputmode="decimal" step="0.1" min="0.5" max="10"></label>
-        <label id="minLabel">Total time, min<input id="minutes" type="number" inputmode="numeric" step="1" min="5" max="180"></label>
+        <label id="minLabel">Total time, min<input id="minutes" type="number" inputmode="numeric" step="1" min="12" max="240"></label>
+        <label>Times through the program<select id="rounds"><option value="1">Once</option><option value="2">Twice</option><option value="3">3 times</option><option value="4">4 times</option></select></label>
       </div>
       <p id="progStats" class="mut mono"></p>
       <button id="go" class="pri big">Start workout</button>
@@ -153,6 +154,6 @@
     </section>
   </div>
 </main>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>
