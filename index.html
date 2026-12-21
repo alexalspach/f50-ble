@@ -7,7 +7,7 @@
 <title>F50 treadmill controller</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <main>
@@ -99,7 +99,7 @@
       </div>
       <div id="chartRun" class="chart"></div>
       <p class="legend mut"><i class="ln sp"></i>actual speed <i class="ln in"></i>actual incline <i class="sw sp"></i>planned speed <i class="ln in dash"></i>planned incline</p>
-      <div class="row"><button id="pause" class="big">Pause</button></div>
+      <div class="row acts"><button id="resume" class="pri" hidden>Resume</button><button id="skip">Skip segment</button><button id="end" hidden>End workout</button></div>
     </section>
 
     <section id="summary" hidden>
@@ -154,6 +154,6 @@
     </section>
   </div>
 </main>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

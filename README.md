@@ -14,11 +14,13 @@ To control the treadmill from this app alone, close the SOLE+ app first. To have
 
 - Runs the F50's own P1–P12 profiles (speed as % of your max speed, incline by console level) over a total time you choose, plus custom workouts written as `minutes mph incline%` lines.
 - Live speed, incline, time, distance; countdown to the next change; pause/resume; workout summary and history (stored in the browser).
+- Skip: leave the current segment early (the whole warm-up in one tap). The plan is shortened rather than the clock jumped, so time, distance and the chart stay true.
 - **Diagnostics** tab: what the treadmill reports it supports, manual control-point commands, raw read/write, and a copyable log.
 
 ## Safety
 
-- STOP is always on screen and jumps the command queue.
+- The red button is always on screen and jumps the command queue. While a program is running it reads PAUSE: it stops the belt with Pause (`08 02`) and keeps the program resumable, and falls back to Stop (`08 01`) if the treadmill does not confirm the pause or the belt has not slowed after 4 s. At every other time it reads STOP and sends `08 01`. End workout appears once paused.
+- A stop reported by the treadmill (console, SOLE+ or this app) also pauses a running program rather than ending it; the F50 reports pause and stop the same way.
 - A safety cap (default 4 mph) limits every speed command the app can send, including raw writes.
 - Keep the safety key clipped on. The console's own STOP always works.
 - If Bluetooth drops, the treadmill keeps its last speed — the app shows a loud alert and pauses the program.

@@ -102,7 +102,7 @@ function buildSegments(id) {
   if (p) {
     const step = i => ({ mph: clampMph(S.max * p.speed[i] / 100), inc: levelToPct(p.incline[i]) });
     const r = S.rounds, work = Math.max(MIN_WORK, (S.minutes * 60 - 6 * EDGE) / (WORK * r)), out = [];
-    for (let i = 0; i < 3; i++) out.push({ dur: EDGE, ...step(i), tag: 'Warm-up ' + (i + 1) + ' of 3' });
+    for (let i = 0; i < 3; i++) out.push({ dur: EDGE, ...step(i), tag: 'Warm-up ' + (i + 1) + ' of 3', warm: true });
     for (let k = 0; k < r; k++) for (let i = 0; i < WORK; i++) out.push({ dur: work, ...step(3 + i), tag: (r > 1 ? 'Round ' + (k + 1) + ' of ' + r + ' · s' : 'S') + 'egment ' + (i + 1) + ' of ' + WORK });
     for (let i = 0; i < 3; i++) out.push({ dur: EDGE, ...step(21 + i), tag: 'Cool-down ' + (i + 1) + ' of 3' });
     return out;
@@ -453,7 +453,7 @@ function sendIncline(pct) {
 
 /* ───────── Workout engine ─────────
    states: idle → arming → (waiting) → running ⇄ paused → done → idle */
-const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', pauseAt: -1e9, chk: 0, chkSpd: null, chkInc: null, resends: 0, trS: '', trI: '', trAt: -1, chartKey: '' };
+const W = { state: 'idle', segs: [], name: '', idx: -1, elapsed: 0, last: 0, total: 0, planned: 0, skips: 0, dist0: null, distInt: 0, sent: {}, startedAt: null, note: '', summary: '', chk: 0, chkSpd: null, chkInc: null, resends: 0, tr: [], trAt: -1, chartKey: '' };
 const active = () => ['arming', 'waiting', 'running', 'paused'].includes(W.state);
 let wake = null;
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch { /* unsupported */ } }
@@ -466,13 +466,15 @@ function segIndex(sec) {
   return W.segs.length - 1;
 }
 const segEnd = i => W.segs.slice(0, i + 1).reduce((a, s) => a + s.dur, 0);
+const segStart = i => i > 0 ? segEnd(i - 1) : 0;
 
 async function startWorkout() {
   if (active()) return;
   if (!link.connected) { alertMsg('Connect to the treadmill first.'); return; }
   const segs = buildSegments(S.program);
   if (!segs.length) { alertMsg('This workout has no segments yet.'); return; }
-  Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), dist0: null, distInt: 0, sent: {}, fastWarned: false, scale: null, trS: '', trI: '', trAt: -1, chartKey: '', startedAt: new Date(), note: 'Asking the treadmill for control…' });
+  Object.assign(W, { state: 'arming', segs, name: programName(S.program), idx: -1, elapsed: 0, total: segs.reduce((a, s) => a + s.dur, 0), skips: 0, dist0: null, distInt: 0, sent: {}, fastWarned: false, tr: [], trAt: -1, chartKey: '', startedAt: new Date(), note: 'Asking the treadmill for control…' });
+  W.planned = W.total;
   clearAlert(); render();
   const rc = await cp([0x00], 'Request control', false, 1);
   if (W.state !== 'arming') return;
@@ -494,7 +496,7 @@ const measured = () => (live.spd == null ? '?' : (live.spd / KMH).toFixed(2)) + 
 function applySegment(i, force = false) {
   W.idx = i; const s = W.segs[i];
   W.chk = performance.now(); W.chkSpd = W.chkInc = null; W.resends = 0;
-  log('Segment ' + (i + 1) + ': target ' + s.mph.toFixed(1) + ' mph, ' + s.inc.toFixed(1) + '% (now ' + measured() + ')');
+  log('Segment ' + (i + 1) + (s.tag ? ' (' + s.tag + ')' : '') + ': target ' + s.mph.toFixed(1) + ' mph, ' + s.inc.toFixed(1) + '% (now ' + measured() + ')');
   // Skip a target the treadmill is already sitting at (it rejects a no-change incline and beeps for the rest).
   const spdThere = live.spd != null && Math.abs(live.spd / KMH - s.mph) < 0.06;
   const incThere = live.inc != null && Math.abs(live.inc - s.inc) < 0.05;
@@ -502,21 +504,61 @@ function applySegment(i, force = false) {
   if ((force || W.sent.inc !== s.inc) && !incThere) sendIncline(s.inc);
   W.sent.mph = s.mph; W.sent.inc = s.inc;
 }
-function setPaused(note) { if (W.state !== 'running') return; W.state = 'paused'; W.note = note || 'Paused'; render(); }
-async function pause() {
-  if (W.state !== 'running') return;
-  W.pauseAt = performance.now();
-  const r = await cp([0x08, 0x02], 'Pause');
-  if (r.ok) setPaused('Paused');
-  else if (W.state === 'running') alertMsg('The treadmill did not accept Pause (' + why(r) + '). Use the console.');
+function setPaused(note) { W.state = 'paused'; W.note = note || 'Paused'; render(); }
+
+/* The big red button. It always stops the belt. While a program is running it pauses, so the program can
+   be resumed: Pause first, then a full Stop if the treadmill does not confirm it, or if the belt has not
+   slowed 4 s after the press. In every other state it sends Stop straight away. */
+let haltN = 0;
+async function halt() {
+  const n = ++haltN, stop = () => cp([0x08, 0x01], 'STOP', true);
+  const fresh = W.state === 'arming' || (W.state === 'waiting' && !W.elapsed);   // nothing done yet: cancel the start
+  if (!link.connected) {
+    alertMsg('Not connected — use STOP on the treadmill console.', true);
+    if (fresh) finish('Stopped', false);
+    return;
+  }
+  if (W.state !== 'running') {
+    stop();
+    if (fresh) finish('Stopped', false); else if (W.state === 'waiting') setPaused('Paused');
+    return;
+  }
+  const s0 = live.spd;
+  setPaused('Paused');
+  setTimeout(() => {
+    if (n !== haltN || W.state !== 'paused' || !link.connected || s0 == null || !(live.spd > 0.5 && live.spd > s0 - 0.5)) return;
+    haltN++;                                         // this Stop replaces the "not confirmed" one below
+    log('Belt still at ' + (live.spd / KMH).toFixed(2) + ' mph 4 s after Pause — sending Stop'); stop();
+    alertMsg('The belt has not slowed. Use STOP on the treadmill console or pull the safety key.', true);
+  }, 4000);
+  const r = await cp([0x08, 0x02], 'Pause', true);
+  if (n === haltN && !r.ok) { log('Pause not confirmed (' + why(r) + ') — sending Stop'); stop(); }
 }
 async function resume() {
   if (W.state !== 'paused') return;
   if (!link.connected) { alertMsg('Not connected. Tap Connect first.'); return; }
-  const r = await cp([0x07], 'Resume');
+  haltN++;                                           // a late Stop from the pause before this must not fire now
+  let r = await cp([0x07], 'Resume');
+  if (r.code === 5 && W.state === 'paused') { await cp([0x00], 'Request control', false, 1); r = await cp([0x07], 'Resume'); }
   if (W.state !== 'paused') return;
   if (r.ok) { clearAlert(); begin(); }
   else { W.state = 'waiting'; W.note = 'Press START on the treadmill console to continue.'; render(); }
+}
+
+/* Skip: leave the current segment now. The rest of the warm-up goes in one tap. The plan is cut rather than
+   the clock jumped, so time, distance and the chart stay true to what was actually done. */
+function skip() {
+  if (W.state !== 'running' && W.state !== 'paused') return;
+  let i = Math.max(W.idx, 0), end = i + 1;
+  const cur = W.segs[i], done = W.elapsed / 1000 - segStart(i);
+  if (cur.warm) while (W.segs[end]?.warm) end++;
+  log('Skip: leaving ' + (cur.tag || 'segment ' + (i + 1)) + ' after ' + fmtTime(done) + ' of ' + fmtTime(cur.dur));
+  if (done >= 1) { cur.dur = done; W.segs.splice(i + 1, end - i - 1); i++; }
+  else W.segs.splice(i, end - i);
+  W.total = segEnd(W.segs.length - 1); W.skips++; W.chartKey = '';
+  if (i >= W.segs.length) { finish('Finished early', true); return; }
+  if (W.state === 'running') applySegment(i); else W.idx = i;   // while paused the new targets go out on Resume
+  render();
 }
 const distance = () => (live.dist != null && W.dist0 != null && live.dist >= W.dist0) ? live.dist - W.dist0 : W.distInt;
 
@@ -531,7 +573,7 @@ function finish(reason, sendStop) {
   W.summary = [
     'F50 workout — ' + W.name,
     d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    'Result:    ' + reason + (reason === 'Completed' ? '' : ' at ' + fmtTime(sec) + ' of ' + fmtTime(W.total)),
+    'Result:    ' + reason + (reason === 'Completed' ? '' : ' at ' + fmtTime(sec) + ' of ' + fmtTime(W.planned)) + (W.skips ? ' · skipped ahead ' + W.skips + '×' : ''),
     'Duration:  ' + fmtTime(sec),
     'Distance:  ' + mi.toFixed(2) + ' mi',
     'Avg speed: ' + avg.toFixed(1) + ' mph'
@@ -560,9 +602,12 @@ function handleStatus(op, param, dv) {
   // The F50 often sends the status change but not the control-point reply (seen on Start and Stop).
   // The status proves the command worked, so it settles the wait and saves the repeat sends.
   if (cpWaiter && ((op === 4 && cpWaiter.op === 7) || (op === 2 && cpWaiter.op === 8))) { log('  (status counts as the reply)'); cpWaiter.res(1); }
-  // The F50 reports a full stop (02 01) even when asked to pause, so a stop right after our own Pause counts as a pause.
-  if (op === 2 && (param === 2 || performance.now() - W.pauseAt < 8000)) setPaused('Paused');
-  else if (op === 2) finish('Stopped', false);
+  // The F50 reports a full stop (02 01) even when asked to pause, so the two cannot be told apart: a stop
+  // from any source (this app, SOLE+, the console) pauses a program that is under way. End workout ends it.
+  if (op === 2) {
+    if (W.state === 'running' || (W.state === 'waiting' && W.elapsed)) setPaused('Paused');
+    else if (W.state !== 'paused') finish('Stopped', false);
+  }
   else if (op === 3) { if (active()) alertMsg('Safety key pulled — workout ended.', true); finish('Safety key pulled', false); }
   else if (op === 4) {
     if (W.state === 'waiting' || W.state === 'paused') { clearAlert(); begin(); }
@@ -598,7 +643,7 @@ function tick() {
     if (live.spd != null) W.distInt += live.spd / 3.6 * dt / 1000;
     if (W.elapsed >= W.total * 1000) { W.elapsed = W.total * 1000; finish('Completed', true); return; }
     sample();
-    const i = segIndex(W.elapsed / 1000);
+    const i = Math.max(segIndex(W.elapsed / 1000), W.idx);      // never back: a skip can leave the clock on a boundary
     if (i !== W.idx) applySegment(i);
     else if (now - W.chk > 6000) watchdog(now);
   }
@@ -614,14 +659,12 @@ function chartScale(segs) {
   const maxS = Math.max(...segs.map(s => s.mph), 1), maxI = Math.max(...segs.map(s => s.inc), 4);
   return { total, x: sec => sec / total * 1000, ySp: mph => Math.max(1, CH - mph / maxS * (CH - 6)), yIn: inc => Math.max(1, CH - inc / maxI * (CH - 10) - 2), hSp: mph => Math.max(4, mph / maxS * (CH - 6)) };
 }
-/* One point of measured speed and incline per second of workout time, kept as ready-made polyline text. */
+/* One point of measured speed and incline per second of workout time. Raw values, because a skip
+   shortens the plan and so changes the chart's time scale. */
 function sample() {
   const sec = W.elapsed / 1000, n = Math.floor(sec);
   if (n <= W.trAt || live.spd == null) return;
-  W.trAt = n;
-  const c = W.scale ||= chartScale(W.segs), x = c.x(sec).toFixed(1);
-  W.trS += x + ',' + c.ySp(live.spd / KMH).toFixed(1) + ' ';
-  if (live.inc != null) W.trI += x + ',' + c.yIn(live.inc).toFixed(1) + ' ';
+  W.trAt = n; W.tr.push([sec, live.spd / KMH, live.inc]);
 }
 function chartSVG(segs, cur = -1, posSec = null, trace = null) {
   const c = chartScale(segs), H = CH;
@@ -633,7 +676,13 @@ function chartSVG(segs, cur = -1, posSec = null, trace = null) {
     x += w;
   });
   const pos = posSec == null ? '' : `<line class="pos" x1="${c.x(posSec).toFixed(1)}" x2="${c.x(posSec).toFixed(1)}" y1="0" y2="${H}"/>`;
-  const tr = trace ? `<polyline class="tr in" points="${trace.i}"/><polyline class="tr sp" points="${trace.s}"/>` : '';
+  let trS = '', trI = '';
+  for (const [t, mph, inc] of trace || []) {
+    const px = c.x(t).toFixed(1);
+    trS += px + ',' + c.ySp(mph).toFixed(1) + ' ';
+    if (inc != null) trI += px + ',' + c.yIn(inc).toFixed(1) + ' ';
+  }
+  const tr = trace ? `<polyline class="tr in" points="${trI}"/><polyline class="tr sp" points="${trS}"/>` : '';
   return `<svg viewBox="0 0 1000 ${H}" preserveAspectRatio="none" role="img" aria-label="Speed and incline profile">${bars}<polyline class="incl${trace ? ' plan' : ''}" points="${pts}"/>${tr}${pos}</svg>`;
 }
 
@@ -683,7 +732,9 @@ function renderRun() {
   $('countdown').textContent = fmtTime(segEnd(i) - sec);
   $('nowT').textContent = tgt(W.segs[i]); $('nextT').textContent = tgt(W.segs[i + 1]);
   const key = Math.floor(sec) + ':' + i;                 // redraw once a second, not on every tick
-  if (key !== W.chartKey) { W.chartKey = key; $('chartRun').innerHTML = chartSVG(W.segs, i, sec, { s: W.trS, i: W.trI }); }
+  if (key !== W.chartKey) { W.chartKey = key; $('chartRun').innerHTML = chartSVG(W.segs, i, sec, W.tr); }
+  const sk = W.segs[i].warm ? 'Skip warm-up' : i >= W.segs.length - 1 ? 'Finish now' : 'Skip segment';
+  if ($('skip').textContent !== sk) $('skip').textContent = sk;
 }
 function render() {
   $('setup').hidden = W.state !== 'idle';
@@ -693,11 +744,15 @@ function render() {
   if (W.state === 'idle') renderSetup();
   if (active()) {
     $('runName').textContent = W.name; $('runNote').textContent = W.note; $('runNote').hidden = !W.note;
-    const b = $('pause'); b.textContent = W.state === 'paused' ? 'Resume' : 'Pause'; b.disabled = W.state === 'arming' || W.state === 'waiting';
-    b.classList.toggle('pri', W.state === 'paused');
+    const paused = W.state === 'paused';
+    $('resume').hidden = $('end').hidden = !paused;
+    $('skip').disabled = !paused && W.state !== 'running';
     renderRun();
   }
-  if (W.state === 'done') { $('sumText').textContent = W.summary; $('chartSum').innerHTML = W.segs.length ? chartSVG(W.segs, W.idx, W.elapsed / 1000, { s: W.trS, i: W.trI }) : ''; }
+  // The red button pauses a running program and is a plain Stop at every other time.
+  const pz = W.state === 'running';
+  $('stop').textContent = pz ? 'PAUSE' : 'STOP'; $('stop').setAttribute('aria-label', pz ? 'Pause the workout and stop the belt' : 'Stop the belt');
+  if (W.state === 'done') { $('sumText').textContent = W.summary; $('chartSum').innerHTML = W.segs.length ? chartSVG(W.segs, W.elapsed >= W.total * 1000 ? W.segs.length : W.idx, W.elapsed / 1000, W.tr) : ''; }
   renderGuide();
 }
 
@@ -706,14 +761,12 @@ $('connect').onclick = connect;
 $('release').onclick = release;
 $('gGo').onclick = guideNext;
 $('gReset').onclick = () => { G.step = 0; G.msg = ''; G.busy = false; store.set('guide', 0); renderGuide(); };
-$('stop').onclick = () => {
-  if (link.connected) cp([0x08, 0x01], 'STOP', true);
-  else alertMsg('Not connected — use STOP on the treadmill console.', true);
-  finish('Stopped', false);
-};
+$('stop').onclick = halt;
 $('alertClose').onclick = clearAlert;
 $('go').onclick = async () => { if (!link.connected) await connect(); if (link.connected) startWorkout(); };
-$('pause').onclick = () => W.state === 'paused' ? resume() : pause();
+$('resume').onclick = resume;
+$('skip').onclick = skip;
+$('end').onclick = () => finish('Ended early', link.connected);
 $('sumCopy').onclick = async () => { try { await navigator.clipboard.writeText(W.summary); $('sumCopy').textContent = 'Copied'; } catch { $('sumCopy').textContent = 'Select the text to copy'; } };
 $('sumDone').onclick = () => { W.state = 'idle'; $('sumCopy').textContent = 'Copy'; $('time').textContent = '0:00'; $('timeSub').textContent = 'elapsed'; $('dist').textContent = '0.00'; render(); };
 
