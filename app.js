@@ -221,7 +221,7 @@ async function guideNext() {
   if (!link.connected) {
     G.step = 1; renderGuide();
     await connect();
-    if (!link.connected) { G.step = 0; G.msg = 'No treadmill connected. Make sure SOLE+ is fully closed and the console is awake, then try again.'; renderGuide(); return; }
+    if (!link.connected) { G.step = 0; G.msg = 'No treadmill connected. If F50 was not in the list, SOLE+ is probably holding it: swipe SOLE+ closed, check the console is awake, then try again.'; renderGuide(); return; }
   }
   if (active()) return;
   G.step = 2; store.set('guide', Date.now());
@@ -251,6 +251,16 @@ function renderGuide() {
   $('gSteps').hidden = G.step === 3;
   $('gMsg').textContent = G.msg; $('gMsg').hidden = !G.msg;
 }
+
+/* Coming back to this page from SOLE+ is the cue to rejoin, so the Join tap is only a fallback.
+   A glance away of a few seconds is ignored: joining before SOLE+ has connected would take the
+   treadmill away from it. */
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  const away = hiddenAt ? (Date.now() - hiddenAt) / 1000 : 0;
+  if (G.step === 2 && !G.busy && !link.connected && away > 6) { log('Back on this page after ' + Math.round(away) + ' s away — joining without a tap'); guideJoin(); }
+});
 
 /* Browsers differ in which request shapes they accept (Bluefy rejects some outright),
    so try progressively simpler ones. A cancelled picker ends the chain. */

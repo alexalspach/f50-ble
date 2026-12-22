@@ -8,7 +8,7 @@ A phone-first web app that drives a Sole F50 treadmill over Bluetooth: pick a pr
 - **Mac / PC / Android:** Chrome or Edge.
 - **No treadmill handy:** add `?demo` for a simulated treadmill (`?demo&x=30` runs the clock 30× faster).
 
-To control the treadmill from this app alone, close the SOLE+ app first. To have SOLE+ record the workout as well, use the "Record in SOLE+ as well" steps on the Workout tab: this app connects, lets go, SOLE+ connects, then this app rejoins the same link without scanning (the treadmill stops advertising once anything is connected, so order matters, and the page must not be reloaded in between).
+To control the treadmill from this app alone, close the SOLE+ app first. To have SOLE+ record the workout as well, use the "Record in SOLE+ as well" steps on the Workout tab: this app connects, lets go, SOLE+ connects, then this app rejoins the same link without scanning as soon as you switch back to it (a web page cannot open or close another iOS app, so switching apps stays manual) (the treadmill stops advertising once anything is connected, so order matters, and the page must not be reloaded in between).
 
 ## What it does
 
