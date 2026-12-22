@@ -60,7 +60,11 @@ summary{cursor:pointer;min-height:32px}
 .legend{margin:0 0 8px}
 .ln{display:inline-block;width:16px;border-top:2px solid var(--ink);vertical-align:4px;margin:0 4px 0 8px}
 .ln.in{border-color:var(--inc)}.ln.dash{border-top-style:dashed;opacity:.55}
-.steps{margin:0 0 10px;padding-left:22px;color:var(--mut)}
+.steps{margin:0;padding-left:22px;color:var(--mut)}
+#guide{padding:12px 16px}
+#guide p{margin:6px 0 0}
+#guide .steps li:first-child{margin-top:0}
+#guide button{margin-top:8px}
 .steps li{margin:6px 0}
 .steps li.cur{color:var(--ink)}
 .steps li.done{list-style-type:"✓  "}
@@ -80,7 +84,7 @@ summary{cursor:pointer;min-height:32px}
 
 /* Wide screens (iPad mini landscape is 1133 × 744): controls on the left, the program on the right, no scrolling during a run. */
 @media (min-width:900px){
-  main{max-width:1240px;display:grid;grid-template-columns:320px minmax(0,1fr);grid-template-rows:repeat(5,auto) 1fr;column-gap:16px;align-items:start;padding-top:8px}
+  main{max-width:1240px;display:grid;grid-template-columns:320px minmax(0,1fr);grid-template-rows:repeat(6,auto) 1fr;column-gap:16px;align-items:start;padding-top:8px}
   main>*{grid-column:1}
   main>#viewW,main>#viewD{grid-column:2;grid-row:1/-1}
   main section{margin:8px 0}

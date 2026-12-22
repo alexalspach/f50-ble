@@ -8,7 +8,7 @@ A phone-first web app that drives a Sole F50 treadmill over Bluetooth: pick a pr
 - **Mac / PC / Android:** Chrome or Edge.
 - **No treadmill handy:** add `?demo` for a simulated treadmill (`?demo&x=30` runs the clock 30× faster).
 
-To control the treadmill from this app alone, close the SOLE+ app first. To have SOLE+ record the workout as well, use the "Record in SOLE+ as well" steps on the Workout tab: this app connects, lets go, SOLE+ connects, then this app rejoins the same link without scanning as soon as you switch back to it (a web page cannot open or close another iOS app, so switching apps stays manual) (the treadmill stops advertising once anything is connected, so order matters, and the page must not be reloaded in between).
+The Connect button always uses the order that lets SOLE+ record alongside: tap Connect and choose F50 (the app connects, then lets go by itself), open SOLE+ and let it connect, then switch back to Bluefy. The page reopens the same link without scanning as soon as you are back (after 2.5 s or more away; Reconnect is the manual fallback). The treadmill stops advertising once anything is connected, so the order matters and the page must not be reloaded in between. A web page cannot open or close another iOS app, so switching apps stays manual. Without SOLE+, tap Connect and then Reconnect.
 
 ## What it does
 

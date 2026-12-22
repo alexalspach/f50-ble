@@ -7,7 +7,7 @@
 <title>F50 treadmill controller</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <main>
@@ -18,6 +18,16 @@
       <button id="connect" class="pri">Connect</button>
     </div>
   </header>
+
+  <section id="guide" hidden>
+    <ol id="gSteps" class="steps">
+      <li>Tap <b>Connect</b> and choose F50. The app connects, then disconnects by itself to make room for SOLE+.</li>
+      <li>Open SOLE+ and let it connect, then come back to Bluefy. It reconnects by itself; tap <b>Reconnect</b> if it does not.</li>
+    </ol>
+    <p id="gDone" hidden>Connected alongside SOLE+. It records while this app drives.</p>
+    <p id="gMsg" class="mut" hidden></p>
+    <button id="gReset" hidden>Start over</button>
+  </section>
 
   <button id="stop" aria-label="Stop the belt">STOP</button>
 
@@ -40,18 +50,6 @@
 
   <!-- ───────── Workout tab ───────── -->
   <div id="viewW">
-    <section id="guide" hidden>
-      <h2>Record in SOLE+ as well</h2>
-      <ol id="gSteps" class="steps">
-        <li>Tap <b>Find treadmill</b> and choose F50. If F50 is not in the list, SOLE+ is holding it: swipe SOLE+ closed and try again.</li>
-        <li>This app lets go of the treadmill by itself. Open SOLE+ and connect it there.</li>
-        <li>Switch back to Bluefy without reloading the page. It rejoins by itself; tap <b>Join</b> if it does not.</li>
-      </ol>
-      <p id="gDone" hidden>Both apps are connected. Start a program below; SOLE+ records while this app drives.</p>
-      <p id="gMsg" class="mut" hidden></p>
-      <div class="row"><button id="gGo" class="pri">Find treadmill</button><button id="gReset" hidden>Start over</button></div>
-    </section>
-
     <section id="setup">
       <h2>Pick a program</h2>
       <div id="chips" class="chips"></div>
@@ -154,6 +152,6 @@
     </section>
   </div>
 </main>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

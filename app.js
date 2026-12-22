@@ -208,44 +208,46 @@ function release() {
   log('Disconnecting on request (the page still remembers the treadmill)'); link.dev.gatt.disconnect();
 }
 
-/* ───────── Guided set-up for sharing the treadmill with SOLE+ ─────────
-   Proven order on iOS: this page connects once (so Bluefy holds the device), lets go,
-   SOLE+ connects, then this page reopens the same device without scanning.
-   step: 0 not started · 1 finding the treadmill · 2 SOLE+'s turn · 3 both connected */
+/* ───────── Connecting alongside SOLE+ ─────────
+   The Connect button always runs the order proven on iOS: this page connects once (so Bluefy holds the
+   device) and lets go, SOLE+ connects, then this page reopens the same device without scanning.
+   step: 0 not started · 1 connecting · 2 let go, SOLE+'s turn · 3 connected again */
 const G = { step: 0, msg: '', busy: false };
 function linked() { if (G.step === 2) { G.step = 3; G.msg = ''; store.set('guide', 0); } renderGuide(); }
+/* During a workout, in the simulator and without Bluetooth the button is a plain connect. */
+const connectTap = () => (DEMO || !navigator.bluetooth || active()) ? connect() : guideNext();
 async function guideNext() {
-  if (G.busy) return;
+  if (G.busy || G.step === 1) return;
   G.msg = '';
-  if (G.step === 2) return guideJoin();
-  if (!link.connected) {
-    G.step = 1; renderGuide();
-    await connect();
-    if (!link.connected) { G.step = 0; G.msg = 'No treadmill connected. If F50 was not in the list, SOLE+ is probably holding it: swipe SOLE+ closed, check the console is awake, then try again.'; renderGuide(); return; }
-  }
+  if (G.step >= 2) return guideJoin();
+  G.step = 1; renderGuide();
+  await connect();
+  if (!link.connected) { G.step = 0; G.msg = 'No treadmill connected. If F50 was not in the list, SOLE+ is probably holding it: swipe SOLE+ closed, check the console is awake, then tap Connect again.'; renderGuide(); return; }
   if (active()) return;
   G.step = 2; store.set('guide', Date.now());
   release(); clearAlert(); renderGuide();
 }
 async function guideJoin() {
-  if (!link.dev) { G.step = 0; G.msg = 'This page no longer holds the treadmill. Close SOLE+ and start again.'; renderGuide(); return; }
+  if (!link.dev) { G.step = 0; G.msg = 'This page no longer holds the treadmill. Close SOLE+ and tap Connect.'; renderGuide(); return; }
   G.busy = true; renderGuide();
   const ok = link.connected || await rejoin();
   G.busy = false;
   if (ok) {
     G.step = 3; store.set('guide', 0); clearAlert();
     // Guess, from timing: joining a link SOLE+ already holds is near-instant, a fresh link takes over a second.
-    G.msg = link.openMs > 400 ? 'Joined, but it took ' + Math.round(link.openMs) + ' ms, which looks like a fresh connection. If SOLE+ does not show the treadmill as connected, tap Start over.' : '';
-  } else G.msg = 'Could not join. Check that SOLE+ shows the treadmill as connected, then tap Join again.';
+    G.msg = link.openMs > 400 ? 'Reconnected, but it took ' + Math.round(link.openMs) + ' ms, which looks like a fresh connection. If SOLE+ does not show the treadmill as connected, tap Start over.' : '';
+  } else G.msg = 'Could not reconnect. Check that SOLE+ shows the treadmill as connected, then tap Reconnect.';
   renderGuide();
 }
 function renderGuide() {
+  const b = $('connect');
+  b.disabled = G.busy || G.step === 1;
+  b.textContent = G.step === 1 ? 'Connecting…' : G.step >= 2 ? (G.busy ? 'Reconnecting…' : 'Reconnect') : 'Connect';
+  $('go').textContent = link.connected ? 'Start workout' : G.step >= 2 ? 'Reconnect first' : 'Connect first';
   const el = $('guide'); el.hidden = DEMO || W.state !== 'idle' || !navigator.bluetooth;
   if (el.hidden) return;
-  const cur = G.step < 2 ? [0] : G.step === 2 ? [1, 2] : [];
-  [...$('gSteps').children].forEach((li, i) => { li.className = cur.includes(i) ? 'cur' : (G.step === 3 || i < cur[0]) ? 'done' : ''; });
-  const b = $('gGo'); b.hidden = G.step === 3; b.disabled = G.busy || G.step === 1;
-  b.textContent = G.step === 1 ? 'Finding…' : G.step === 2 ? (G.busy ? 'Joining…' : 'Join') : link.connected ? 'Next: hand over to SOLE+' : 'Find treadmill';
+  const cur = G.step === 2 ? 1 : 0;
+  [...$('gSteps').children].forEach((li, i) => { li.className = i < cur ? 'done' : i === cur ? 'cur' : ''; });
   $('gReset').hidden = G.step < 2;
   $('gDone').hidden = G.step !== 3 || !!G.msg;
   $('gSteps').hidden = G.step === 3;
@@ -253,13 +255,13 @@ function renderGuide() {
 }
 
 /* Coming back to this page from SOLE+ is the cue to rejoin, so the Join tap is only a fallback.
-   A glance away of a few seconds is ignored: joining before SOLE+ has connected would take the
+   A glance away of a second or two is ignored (the round trip to SOLE+ takes about 4 s): joining before SOLE+ has connected would take the
    treadmill away from it. */
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
   const away = hiddenAt ? (Date.now() - hiddenAt) / 1000 : 0;
-  if (G.step === 2 && !G.busy && !link.connected && away > 6) { log('Back on this page after ' + Math.round(away) + ' s away — joining without a tap'); guideJoin(); }
+  if (G.step === 2 && !G.busy && !link.connected && away > 2.5) { log('Back on this page after ' + Math.round(away) + ' s away — joining without a tap'); guideJoin(); }
 });
 
 /* Browsers differ in which request shapes they accept (Bluefy rejects some outright),
@@ -355,7 +357,7 @@ async function readInfo() {
 
 function onDisconnect() {
   link.connected = false; setState(G.step === 2 ? 'Waiting for SOLE+' : 'Disconnected'); log('Disconnected'); $('connect').hidden = false;
-  if (G.step === 3 && !active()) { G.step = 2; G.msg = 'The connection dropped. Tap Join to get it back.'; }
+  if (G.step === 3 && !active()) { G.step = 2; G.msg = 'The connection dropped. Tap Reconnect to get it back.'; }
   if (active()) {
     W.state = 'paused'; W.note = 'Bluetooth lost';
     alertMsg('BLUETOOTH LOST — the belt keeps its last speed. Use STOP on the treadmill console if you need to stop. Trying to reconnect…', true);
@@ -720,7 +722,6 @@ function renderSetup() {
   $('progStats').textContent = segs.length
     ? fmtTime(total) + ' · ' + (builtin ? '3:00 warm-up, ' + (S.rounds > 1 ? S.rounds + ' × ' : '') + WORK + ' segments of ' + fmtTime(segs[3].dur) + ', 3:00 cool-down' : segs.length + ' segments') + ' · ' + Math.min(...segs.map(s => s.mph)).toFixed(1) + '–' + Math.max(...segs.map(s => s.mph)).toFixed(1) + ' mph · incline to ' + Math.max(...segs.map(s => s.inc)).toFixed(1) + '%'
     : 'No valid segments.';
-  $('go').textContent = link.connected ? 'Start workout' : 'Connect to start';
   const h = store.get('history', []);
   $('histBox').hidden = !h.length;
   $('hist').innerHTML = '';
@@ -767,13 +768,18 @@ function render() {
 }
 
 /* ───────── Wiring ───────── */
-$('connect').onclick = connect;
+$('connect').onclick = connectTap;
 $('release').onclick = release;
-$('gGo').onclick = guideNext;
-$('gReset').onclick = () => { G.step = 0; G.msg = ''; G.busy = false; store.set('guide', 0); renderGuide(); };
+// Start over: if this page holds the link, let go again and wait for SOLE+; otherwise back to step 1.
+$('gReset').onclick = () => {
+  if (active()) return;
+  G.msg = ''; G.busy = false;
+  if (link.connected) { G.step = 2; store.set('guide', Date.now()); release(); } else { G.step = 0; store.set('guide', 0); }
+  renderGuide();
+};
 $('stop').onclick = halt;
 $('alertClose').onclick = clearAlert;
-$('go').onclick = async () => { if (!link.connected) await connect(); if (link.connected) startWorkout(); };
+$('go').onclick = async () => { if (!link.connected) { await connectTap(); if (!DEMO) return; } if (link.connected) startWorkout(); };
 $('resume').onclick = resume;
 $('skip').onclick = skip;
 $('end').onclick = () => finish('Ended early', link.connected);
@@ -826,7 +832,7 @@ $('clear').onclick = () => { logLines = []; $('log').textContent = ''; };
 
 log('Browser: ' + navigator.userAgent);
 // A reload in the middle of the SOLE+ set-up loses the treadmill; say so instead of leaving the user guessing.
-if (Date.now() - store.get('guide', 0) < 15 * 60e3) G.msg = 'The page reloaded while SOLE+ was connecting, so it lost the treadmill. Close SOLE+ and start again.';
+if (Date.now() - store.get('guide', 0) < 15 * 60e3) G.msg = 'The page reloaded while SOLE+ was connecting, so it lost the treadmill. Close SOLE+ and tap Connect.';
 store.set('guide', 0);
 if (!DEMO && !('bluetooth' in navigator)) alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge. Add ?demo to the address to try the app with a simulated treadmill.');
 render();
