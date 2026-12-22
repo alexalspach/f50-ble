@@ -15,7 +15,7 @@ The Connect button always uses the order that lets SOLE+ record alongside: tap C
 - Runs the F50's own P1–P12 profiles (speed as % of your max speed, incline by console level) over a total time you choose, plus custom workouts written as `minutes mph incline%` lines.
 - Live speed, incline, time, distance; countdown to the next change; pause/resume; workout summary and history (stored in the browser).
 - Skip: leave the current segment early (the whole warm-up in one tap). The plan is shortened rather than the clock jumped, so time, distance and the chart stay true.
-- **Diagnostics** tab: what the treadmill reports it supports, manual control-point commands, raw read/write, and a copyable log.
+- **Diagnostics** tab: what the treadmill reports it supports, manual control-point commands, raw read/write, and a copyable log. The log is saved in the browser (last 1,500 lines), so it survives a reload or a frozen page; each page load is marked, with a note of when the previous page was last alive and in what state.
 
 ## Safety
 
@@ -50,6 +50,7 @@ Confirmed on a real Sole F50 (2026) from Bluefy 3.9.3 on iOS 18: connect, Start,
 Findings from the real treadmill:
 
 - With the console in miles, the F50 reads the FTMS target speed as 0.01 mph, not the 0.01 km/h the spec says, while still reporting speed in km/h. The app sends mph by default; a setting switches to km/h.
+- While a program runs, 6 s without data from the treadmill is treated as a link that died silently: it is logged and shown loudly, and after 20 s the app drops the link and reconnects. Timer gaps (a frozen or suspended page), page hidden/visible, and JavaScript errors are logged too.
 - Before connecting, the app asks the browser whether Bluetooth is switched on (`getAvailability`) and says so plainly if it is off. Whether Bluefy answers that question is not yet confirmed; the log line "Bluetooth switched on: …" shows what it said.
 - The F50 often carries out a command without sending the control-point reply. The machine-status notification is treated as the reply for Start and Stop.
 - Bluefy rejects a remembered device after a page reload (error `2`), so rejoining only works for a device opened earlier on the same page.

@@ -113,13 +113,26 @@ function buildSegments(id) {
 const programName = id => PROGRAMS[id] ? id + (S.rounds > 1 ? ' ×' + S.rounds : '') + ' — ' + NOTES[id] : id.slice(2);
 
 /* ───────── Log / alerts ───────── */
-let logLines = [];
-function log(s) {
-  const t = new Date();
-  logLines.push('[' + t.toLocaleTimeString([], { hour12: false }) + '.' + String(t.getMilliseconds()).padStart(3, '0') + '] ' + s);
-  if (logLines.length > 800) logLines.shift();
+/* The log is written to the browser's storage on every line, so it is still there after a reload,
+   a crash or a frozen page: that is when it matters most. */
+const LOG_MAX = 1500;
+let logLines = store.get('log', []), logLast = '', logRep = 1;
+if (!Array.isArray(logLines)) logLines = [];
+function logPut(line, replace) {
+  if (replace) logLines[logLines.length - 1] = line; else logLines.push(line);
+  if (logLines.length > LOG_MAX) logLines.splice(0, logLines.length - LOG_MAX);
+  store.set('log', logLines);
   const el = $('log'); el.textContent = logLines.join('\n'); el.scrollTop = el.scrollHeight;
 }
+function log(s) {
+  const t = new Date(), stamp = '[' + t.toLocaleTimeString([], { hour12: false }) + '.' + String(t.getMilliseconds()).padStart(3, '0') + '] ';
+  // A message repeating back to back (an error on every tick, say) is counted on one line, not allowed to push the history out.
+  if (s === logLast && logLines.length) { logRep++; logPut(stamp + s + '  (×' + logRep + ')', true); return; }
+  logLast = s; logRep = 1; logPut(stamp + s);
+}
+const clock = ms => new Date(ms).toLocaleTimeString([], { hour12: false });
+addEventListener('error', e => log('JS error: ' + (e.message || 'unknown') + (e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '')));
+addEventListener('unhandledrejection', e => log('JS error (promise): ' + errText(e.reason)));
 function alertMsg(text, loud = false) {
   $('alertText').textContent = text;
   $('alert').classList.toggle('loud', loud);
@@ -274,8 +287,9 @@ function renderGuide() {
    treadmill away from it. */
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); log('Page hidden (' + stateText() + ')'); return; }
   const away = hiddenAt ? (Date.now() - hiddenAt) / 1000 : 0;
+  if (hiddenAt) log('Page visible again after ' + away.toFixed(1) + ' s (' + stateText() + ')');
   if (G.step === 2 && !G.busy && !link.connected && away > 2.5) { log('Back on this page after ' + Math.round(away) + ' s away — joining without a tap'); guideJoin(); }
 });
 
@@ -614,6 +628,12 @@ function finish(reason, sendStop) {
 }
 
 function handleData(d) {
+  link.rx = performance.now();
+  if (stall) {
+    const s = Math.round((link.rx - stall.from) / 1000); stall = null;
+    log('Treadmill data is back after ' + s + ' s of silence');
+    if (W.state === 'running') alertMsg('Treadmill data is back after ' + s + ' s.');
+  }
   Object.assign(live, d);
   if (active() && W.dist0 == null && d.dist != null && W.state !== 'arming') W.dist0 = d.dist;
   if (W.state === 'waiting' && d.spd > 0) begin();
@@ -663,7 +683,37 @@ function watchdog(now) {
   }
 }
 
+/* Health check, 4 times a second. It leaves three kinds of evidence in the saved log:
+   · a gap in the timer itself → the page was frozen or suspended;
+   · a heartbeat in storage → after a reload, when the previous page was last alive and in what state;
+   · silence from the treadmill while the belt runs → a Bluetooth link that died without telling the browser.
+   Silence is also shown loudly, and after 20 s the link is dropped and reopened, which is what a reload did by hand. */
+const stateText = () => 'workout ' + W.state + ', ' + (link.connected ? 'connected' : 'not connected');
+let tickAt = performance.now(), beatAt = 0, watchFrom = 0, stall = null;
+function health(now) {
+  const gap = now - tickAt; tickAt = now;
+  if (gap > 3000) { log('Page did not run for ' + (gap / 1000).toFixed(1) + ' s (frozen or suspended; ' + stateText() + ')'); watchFrom = now; }
+  if (now - beatAt > 2000) {
+    beatAt = now;
+    store.set('beat', { t: Date.now(), st: W.state, conn: link.connected, rx: link.rx ? Math.round((now - link.rx) / 1000) : null });
+  }
+  if (!link.connected || W.state !== 'running' || document.visibilityState === 'hidden') { watchFrom = now; stall = null; return; }
+  const from = Math.max(link.rx || 0, watchFrom), quiet = now - from, g = link.dev && link.dev.gatt;
+  if (quiet > 6000 && !stall) {
+    stall = { from, kicked: false };
+    log('No data from the treadmill for ' + Math.round(quiet / 1000) + ' s — the browser says the link is ' + (!g || g.connected ? 'still connected' : 'DISCONNECTED'));
+    if (g && !g.connected) { onDisconnect(); return; }            // the browser knew, but never sent the event
+    alertMsg('No data from the treadmill for ' + Math.round(quiet / 1000) + ' s. The Bluetooth link may have dropped silently. The belt keeps its last speed — use STOP on the treadmill console if you need to stop.', true);
+  } else if (stall && !stall.kicked && quiet > 20000 && g) {
+    stall.kicked = true;
+    log('Still no data after ' + Math.round(quiet / 1000) + ' s — dropping the link and reconnecting');
+    try { g.disconnect(); } catch (e) { log('  disconnect failed: ' + errText(e)); }
+    setTimeout(() => { if (link.connected) { log('  no disconnect event from the browser — treating the link as lost'); onDisconnect(); } }, 800);
+  }
+}
+
 function tick() {
+  health(performance.now());
   if (W.state === 'running') {
     const now = performance.now(), dt = (now - W.last) * SPEEDUP; W.last = now;
     W.elapsed += dt;
@@ -843,8 +893,13 @@ $('rread').onclick = async () => {
   try { const v = await c.readValue(); log('read ' + $('rch').selectedOptions[0].textContent + '  ' + hexDV(v)); } catch (e) { log('Read error: ' + errText(e)); }
 };
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n')); log('Log copied'); } catch { log('Copy blocked: select the log text and copy it by hand'); } };
-$('clear').onclick = () => { logLines = []; $('log').textContent = ''; };
+$('clear').onclick = () => { logLines = []; logLast = ''; store.set('log', []); $('log').textContent = ''; };
 
+/* Mark where this page load starts in the saved log, and what the previous page was doing when it was last alive. */
+addEventListener('pagehide', () => log('Page closing or reloading (' + stateText() + ')'));
+logLast = ''; logPut('──────── Page opened ' + new Date().toLocaleString() + ' ────────');
+const beat = store.get('beat', null);
+if (beat && beat.t) log('Previous page was last alive at ' + clock(beat.t) + ' on ' + new Date(beat.t).toLocaleDateString() + ': workout ' + beat.st + ', ' + (beat.conn ? 'connected' : 'not connected') + (beat.rx == null ? '' : ', last treadmill data ' + beat.rx + ' s earlier'));
 log('Browser: ' + navigator.userAgent);
 // A reload in the middle of the SOLE+ set-up loses the treadmill; say so instead of leaving the user guessing.
 if (Date.now() - store.get('guide', 0) < 15 * 60e3) G.msg = 'The page reloaded while SOLE+ was connecting, so it lost the treadmill. Close SOLE+ and tap Connect.';
