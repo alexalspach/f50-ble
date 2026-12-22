@@ -50,5 +50,6 @@ Confirmed on a real Sole F50 (2026) from Bluefy 3.9.3 on iOS 18: connect, Start,
 Findings from the real treadmill:
 
 - With the console in miles, the F50 reads the FTMS target speed as 0.01 mph, not the 0.01 km/h the spec says, while still reporting speed in km/h. The app sends mph by default; a setting switches to km/h.
+- Before connecting, the app asks the browser whether Bluetooth is switched on (`getAvailability`) and says so plainly if it is off. Whether Bluefy answers that question is not yet confirmed; the log line "Bluetooth switched on: …" shows what it said.
 - The F50 often carries out a command without sending the control-point reply. The machine-status notification is treated as the reply for Start and Stop.
 - Bluefy rejects a remembered device after a page reload (error `2`), so rejoining only works for a device opened earlier on the same page.

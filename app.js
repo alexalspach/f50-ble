@@ -157,10 +157,23 @@ function decodeData(dv) {
   return out;
 }
 
+/* Is the phone's Bluetooth switched on? true / false, or null when the browser cannot say. */
+const BT_OFF = 'Bluetooth is off on this device. Turn it on in Control Centre or Settings, then try again.';
+async function btOn() {
+  try {
+    if (!navigator.bluetooth.getAvailability) return null;
+    return await Promise.race([navigator.bluetooth.getAvailability(), sleep(1500).then(() => null)]);
+  } catch { return null; }
+}
+try { navigator.bluetooth?.addEventListener?.('availabilitychanged', e => { log('Bluetooth switched ' + (e.value ? 'on' : 'off')); if (e.value && G.msg === BT_OFF) { G.msg = ''; clearAlert(); if (!link.connected) setState('Not connected'); renderGuide(); } }); } catch { /* not supported */ }
+
 async function connect() {
   if (link.connected) return;
   if (DEMO) { startDemo(); return; }
   if (!navigator.bluetooth) { alertMsg('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy browser. On a Mac or PC, use Chrome or Edge.'); return; }
+  link.fail = '';
+  const on = await btOn(); log('Bluetooth switched on: ' + (on == null ? 'the browser cannot say' : on ? 'yes' : 'NO'));
+  if (on === false) { link.fail = 'bt'; setState('Bluetooth is off'); if (G.step !== 1) alertMsg(BT_OFF); return; }
   try {
     if (await rejoin()) { clearAlert(); linked(); return; }
     setState('Choosing device…');
@@ -173,7 +186,8 @@ async function connect() {
     const name = e && e.name, msg = errText(e);
     setState('Not connected'); log('Error while ' + step + ': ' + (name ? name + ': ' : '') + msg);
     if (name === 'SecurityError') alertMsg('Bluetooth is blocked inside this frame. Open the page on its own in Bluefy (iPhone) or Chrome/Edge (Mac or PC).');
-    else if (name !== 'NotFoundError' && !/cancel/i.test(msg)) alertMsg('Could not connect (failed while ' + step + '): ' + msg + '. Is the SOLE+ app closed? The Diagnostics log has the details.');
+    else if (await btOn() === false) { link.fail = 'bt'; setState('Bluetooth is off'); if (G.step !== 1) alertMsg(BT_OFF); }
+    else if (name !== 'NotFoundError' && !/cancel/i.test(msg) && G.step !== 1) alertMsg('Could not connect (failed while ' + step + '): ' + msg + '. Check that Bluetooth is on and the console is awake; if both are, SOLE+ may be holding the treadmill, so swipe it closed. The Diagnostics log has the details.');
   }
 }
 
@@ -222,7 +236,7 @@ async function guideNext() {
   if (G.step >= 2) return guideJoin();
   G.step = 1; renderGuide();
   await connect();
-  if (!link.connected) { G.step = 0; G.msg = 'No treadmill connected. If F50 was not in the list, SOLE+ is probably holding it: swipe SOLE+ closed, check the console is awake, then tap Connect again.'; renderGuide(); return; }
+  if (!link.connected) { G.step = 0; G.msg = link.fail === 'bt' ? BT_OFF : 'No treadmill connected. Check that Bluetooth is on and the console is awake. If F50 was still not in the list, SOLE+ is probably holding it: swipe SOLE+ closed, then tap Connect again.'; renderGuide(); return; }
   if (active()) return;
   G.step = 2; store.set('guide', Date.now());
   release(); clearAlert(); renderGuide();
@@ -230,6 +244,7 @@ async function guideNext() {
 async function guideJoin() {
   if (!link.dev) { G.step = 0; G.msg = 'This page no longer holds the treadmill. Close SOLE+ and tap Connect.'; renderGuide(); return; }
   G.busy = true; renderGuide();
+  if (!link.connected && await btOn() === false) { G.busy = false; G.msg = BT_OFF; setState('Bluetooth is off'); log('Bluetooth is switched off'); renderGuide(); return; }
   const ok = link.connected || await rejoin();
   G.busy = false;
   if (ok) {
