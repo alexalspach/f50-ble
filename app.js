@@ -892,7 +892,45 @@ $('rread').onclick = async () => {
   const c = link.ch[$('rch').value]; if (!c) { log('Not connected'); return; }
   try { const v = await c.readValue(); log('read ' + $('rch').selectedOptions[0].textContent + '  ' + hexDV(v)); } catch (e) { log('Read error: ' + errText(e)); }
 };
-$('copy').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n')); log('Log copied'); } catch { log('Copy blocked: select the log text and copy it by hand'); } };
+/* Copy log says on the page whether it worked. Both copy routes are started inside the tap (a browser may refuse either once the tap
+   is over); if neither works the log text is left selected, and Share is the other way out where the browser has it. */
+const LOG_NOTE = $('logNote').textContent;
+let noteT = 0;
+function logNote(btn, word, text, bad) {
+  const b = $(btn), was = b.dataset.label || (b.dataset.label = b.textContent);
+  b.textContent = word; $('logNote').textContent = text; $('logNote').classList.toggle('bad', !!bad);
+  clearTimeout(noteT);
+  noteT = setTimeout(() => { $('copy').textContent = $('copy').dataset.label || 'Copy log'; $('share').textContent = $('share').dataset.label || 'Share'; $('logNote').textContent = LOG_NOTE; $('logNote').classList.remove('bad'); }, bad ? 12000 : 5000);
+  return was;
+}
+function copyOld(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.readOnly = true; ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px';
+  document.body.appendChild(ta);
+  let ok = false;
+  try { ta.focus(); ta.select(); ta.setSelectionRange(0, text.length); ok = document.execCommand('copy'); } catch { /* not allowed */ }
+  ta.remove(); return ok;
+}
+$('copy').onclick = async () => {
+  const n = logLines.length, text = logLines.join('\n');
+  let api = 'not available', p = null;
+  try { p = navigator.clipboard && navigator.clipboard.writeText(text); } catch (e) { api = 'refused: ' + errText(e); }
+  const old = copyOld(text);
+  if (p) { try { await p; api = 'ok'; } catch (e) { api = 'refused: ' + errText(e); } }
+  if (api === 'ok' || old) {
+    logNote('copy', 'Copied ✓', 'Copied ' + n + ' lines to the clipboard at ' + clock(Date.now()) + '.');
+    log('Log copied: ' + n + ' lines (clipboard: ' + api + '; fallback copy: ' + (old ? 'ok' : 'refused') + ')');
+    return;
+  }
+  log('Copy did not work (clipboard: ' + api + '; fallback copy: refused)');
+  try { const r = document.createRange(); r.selectNodeContents($('log')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch { /* selection not available */ }
+  logNote('copy', 'Not copied', 'This browser blocked the copy. The log text is now selected: tap it and choose Copy' + (navigator.share ? ', or use Share.' : '.'), true);
+};
+$('share').hidden = !navigator.share;
+$('share').onclick = async () => {
+  try { await navigator.share({ title: 'F50 treadmill log', text: logLines.join('\n') }); log('Log shared'); logNote('share', 'Shared ✓', 'Log handed to the share sheet.'); }
+  catch (e) { if (e && e.name === 'AbortError') return; log('Share did not work: ' + errText(e)); logNote('share', 'Not shared', 'This browser would not open the share sheet: ' + errText(e), true); }
+};
 $('clear').onclick = () => { logLines = []; logLast = ''; store.set('log', []); $('log').textContent = ''; };
 
 /* Mark where this page load starts in the saved log, and what the previous page was doing when it was last alive. */

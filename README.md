@@ -15,7 +15,7 @@ The Connect button always uses the order that lets SOLE+ record alongside: tap C
 - Runs the F50's own P1–P12 profiles (speed as % of your max speed, incline by console level) over a total time you choose, plus custom workouts written as `minutes mph incline%` lines.
 - Live speed, incline, time, distance; countdown to the next change; pause/resume; workout summary and history (stored in the browser).
 - Skip: leave the current segment early (the whole warm-up in one tap). The plan is shortened rather than the clock jumped, so time, distance and the chart stay true.
-- **Diagnostics** tab: what the treadmill reports it supports, manual control-point commands, raw read/write, and a copyable log. The log is saved in the browser (last 1,500 lines), so it survives a reload or a frozen page; each page load is marked, with a note of when the previous page was last alive and in what state.
+- **Diagnostics** tab: what the treadmill reports it supports, manual control-point commands, raw read/write, and a copyable log (Copy log confirms on the page how many lines it copied, or says it could not and selects the text; Share appears where the browser has a share sheet). The log is saved in the browser (last 1,500 lines), so it survives a reload or a frozen page; each page load is marked, with a note of when the previous page was last alive and in what state.
 
 ## Safety
 
