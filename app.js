@@ -411,22 +411,36 @@ async function reconnect() {
 
 /* Demo treadmill: answers control-point commands and reports speed/incline like the real one. */
 function startDemo() {
-  // Like the F50: after a full Stop the console keeps the ended workout, and until it is Reset it
-  // acknowledges Start without moving the belt and answers a speed command with code 0.
-  const d = { run: false, ended: false, spd: 0, tgt: 0, inc: 0, tinc: 0, dist: 0, time: 0 };
+  // Modelled on the F50 log of 2026-12-23. mode: idle → run ⇄ pause → ended → idle.
+  //  · Start: fresh at 0.5 mph from idle, resumes the old speed from pause, is acknowledged and does nothing when ended.
+  //  · Stop: ends a running or paused workout (the numbers stay); a second Stop clears them. Ignored while the belt is still slowing after a pause.
+  //  · Pause: acknowledged at once; the "paused" status only comes when the belt has stopped.
+  //  · Speed and incline: ignored between Start and the belt moving; "code 0" when ended. Reset: "operation failed" when paused, else no answer.
+  const d = { mode: 'idle', spd: 0, tgt: 0, inc: 0, tinc: 0, dist: 0, time: 0, pauseDue: false };
   link.write = async u => {
     const op = u[0]; let code = 1;
-    if (op === 1) { Object.assign(d, { run: false, ended: false, tgt: 0, dist: 0, time: 0 }); setTimeout(() => handleStatus(1, null), 40); }
-    if (op === 2) { if (d.ended) code = 0; else d.tgt = rawToMph(u[1] | u[2] << 8) * KMH; }
-    if (op === 3) d.tinc = ((u[1] | u[2] << 8) << 16 >> 16) / 10;
-    if (op === 7 && !d.ended) { d.run = true; setTimeout(() => handleStatus(4, null), 40); }
-    if (op === 8) { d.run = false; if (u[1] === 1) d.ended = d.time > 0 || d.dist > 0; setTimeout(() => handleStatus(2, u[1]), 40); }
+    const deaf = d.mode === 'run' && d.spd === 0;
+    if (op === 1) { if (d.mode !== 'pause') return; code = 4; }
+    if (op === 2) { if (d.mode === 'ended') code = 0; else if (deaf || d.mode !== 'run') return; else d.tgt = rawToMph(u[1] | u[2] << 8) * KMH; }
+    if (op === 3) { if (deaf) return; d.tinc = ((u[1] | u[2] << 8) << 16 >> 16) / 10; }
+    if (op === 7) {
+      if (d.mode === 'idle') { d.mode = 'run'; d.tgt = 0.5 * KMH; setTimeout(() => handleStatus(4, null), 40); }
+      else if (d.mode === 'pause') { d.mode = 'run'; d.pauseDue = false; setTimeout(() => handleStatus(4, null), 40); }
+    }
+    if (op === 8 && u[1] === 2 && d.mode === 'run') { d.mode = 'pause'; d.pauseDue = true; }
+    else if (op === 8 && u[1] === 1) {
+      if (d.mode === 'pause' && d.spd > 0) return;
+      if (d.mode === 'ended') Object.assign(d, { mode: 'idle', dist: 0, time: 0, tgt: 0 });
+      else if (d.mode !== 'idle') d.mode = d.time > 0 || d.dist > 0 ? 'ended' : 'idle';
+      setTimeout(() => handleStatus(2, 1), 40);
+    }
     setTimeout(() => { log('← demo reply 80 ' + hexBytes([op, code])); handleCP(op, code); }, 20);
   };
   setInterval(() => {
-    const goal = d.run ? d.tgt : 0, step = (a, b, m) => a + Math.sign(b - a) * Math.min(Math.abs(b - a), m);
+    const goal = d.mode === 'run' ? d.tgt : 0, step = (a, b, m) => a + Math.sign(b - a) * Math.min(Math.abs(b - a), m);
     d.spd = step(d.spd, goal, 0.8); d.inc = step(d.inc, d.tinc, 0.5);
-    d.dist += d.spd / 3.6 * 0.5 * SPEEDUP; if (d.run) d.time += 0.5 * SPEEDUP;
+    d.dist += d.spd / 3.6 * 0.5 * SPEEDUP; if (d.mode === 'run') d.time += 0.5 * SPEEDUP;
+    if (d.pauseDue && d.spd === 0) { d.pauseDue = false; handleStatus(2, 2); }
     handleData({ spd: d.spd, inc: d.inc, dist: Math.round(d.dist), time: Math.round(d.time) });
   }, 500);
   Object.assign(range, { spMin: 0.5, spMax: 10, incMin: 0, incMax: 12, incStep: 0.5, known: true });
@@ -473,7 +487,7 @@ async function sendOnce(job, n) {
   if (!link.connected) { log('✗ not connected: ' + job.label); return { ok: false, code: 0, error: 'not connected', fatal: true }; }
   log('→ ' + job.label + (n > 1 ? ' (try ' + n + ')' : '') + '  ' + hexBytes(job.bytes));
   cpSent[job.bytes[0]] = performance.now();
-  const reply = new Promise(res => { cpWaiter = { op: job.bytes[0], res }; setTimeout(() => res(null), 1500); });
+  const reply = new Promise(res => { cpWaiter = { op: job.bytes[0], p: job.bytes[1], res }; setTimeout(() => res(null), 1500); });
   try { await link.write(new Uint8Array(job.bytes)); }
   catch (e) { log('Write error: ' + errText(e)); cpWaiter = null; return { ok: false, code: 0, error: errText(e) }; }
   const code = await reply; cpWaiter = null;
@@ -518,24 +532,49 @@ async function regain(send) {
 }
 const fullStop = label => cp([0x08, 0x01], label, true).then(r => { if (r.ok) live.con = 'stop'; return r; });
 
-/* Start or resume the belt. A console that still holds an ended workout (belt still, time or distance on its clock) acknowledges
-   Start and then does nothing: 4 starts of 4 on 2026-12-23, each after a Stop, while the one start from a cleared console worked.
-   Reset clears it. Only ever sent with the belt at a standstill. A workout that is merely paused is resumed without a reset, so the
-   console and SOLE+ keep their running totals. */
-let resetAt = -1e9;
+/* Start or resume the belt. What Start does depends on what the console is holding (F50 log, 2026-12-23, 11 starts):
+   · cleared console (clock 0:00)     → a fresh start at 0.5 mph (3 of 3);
+   · a workout ended by Stop          → Start is acknowledged, or not answered, and nothing happens (4 of 4);
+   · a workout paused moments ago     → Start resumes it at its old speed and incline (3 of 3; once that was 2.8 mph and 3%
+                                        from the console's own workout when the program wanted 1.0 and 0);
+   · a pause left for 2.5 minutes     → no answer to Start.
+   Stop works like the console's STOP key: the first one ends a paused workout, the next one clears the display (seen twice).
+   Reset is no use: "operation failed" while paused, no answer otherwise.
+   So a held workout this app did not just pause is ended and cleared with Stop, belt at a standstill, before Start; and unless
+   the console's clock and distance then read zero, Start is NOT sent, so a resume can never bypass the speed cap. */
+let clearAt = -1e9;                                  // when a clearing Stop last went out: its status reports are not a user stop
 const leftover = () => live.spd === 0 && (live.time > 0 || live.dist > 0);
+async function clearConsole() {
+  log('The console is holding a workout — sending Stop until it clears (the first ends it, the next clears it)');
+  if (W.state === 'arming') { W.note = 'Clearing the last workout off the console…'; render(); }
+  for (let n = 1; n <= 3 && leftover(); n++) {
+    clearAt = performance.now();
+    await cp([0x08, 0x01], 'Stop (clearing the console, ' + n + ')', false, 2);
+    clearAt = performance.now();
+    for (let i = 0; i < 12 && leftover(); i++) await sleep(250);
+  }
+  const ok = !leftover();
+  log(ok ? 'Console cleared' : 'The console did not clear (' + consoleText() + ')');
+  if (ok) live.con = null;
+  return ok;
+}
 async function startBelt(label, fresh) {
   log('Console before ' + label + ': ' + consoleText());
-  if (leftover() && (fresh || live.con === 'stop')) {
-    log('The console still holds an ended workout — clearing it first');
-    resetAt = performance.now();
-    await cp([0x01], 'Reset', false, 2);
-    await sleep(800);
-    await cp([0x00], 'Request control', false, 1);   // a reset gives up control
+  const clearFirst = async () => {
+    if (!(await clearConsole())) return false;
+    await cp([0x00], 'Request control', false, 1);
     if (!fresh) W.noOdo = true;                      // the console's distance restarts from zero
-  }
+    return true;
+  };
+  const own = !fresh && live.con !== 'stop';         // a pause this app made, still resumable
+  if (leftover() && !own && !(await clearFirst())) return { ok: false, code: 0, held: true };
   let r = await cp([0x07], label);
   if (r.code === 5) { await cp([0x00], 'Request control', false, 1); r = await cp([0x07], label); }
+  if (!r.ok && !r.code && !r.error && own && leftover() && W.state === 'paused') {
+    log('No answer to ' + label + ' — the pause has probably run out');
+    if (!(await clearFirst())) return { ok: false, code: 0, held: true };
+    r = await cp([0x07], label);
+  }
   return r;
 }
 
@@ -572,13 +611,22 @@ async function startWorkout() {
   const st = await startBelt('Start', true);
   if (W.state !== 'arming') return;
   if (st.ok) begin();
+  else if (st.held) {
+    W.state = 'idle';
+    alertMsg('Nothing was started. The console is still holding a workout (' + fmtTime(live.time || 0) + ' on its clock), and Start would carry that one on at its old speed. Press STOP on the treadmill console until its display clears, then tap Start workout.');
+    render();
+  }
   else { W.state = 'waiting'; W.note = 'Press START on the treadmill console — the program takes over once the belt moves.'; render(); }
 }
+/* The F50 ignores speed and incline sent between Start and the belt actually moving (3 of 3 on 2026-12-23: no reply or
+   "code 0", and the belt sat at the wrong speed until the 12 s safety net sent them again). So the first targets wait for
+   the belt, and go out the moment it moves (see health). */
 function begin() {
   W.state = 'running'; W.note = ''; W.last = performance.now();
-  W.go = { t: W.last, elapsed: W.elapsed };          // until the belt is seen moving, the start is not proven (see health)
   wakeOn();
-  applySegment(Math.max(W.idx, 0), true);
+  W.idx = Math.max(W.idx, 0);
+  if (live.spd > 0) { W.go = null; applySegment(W.idx, true); }
+  else { W.go = { t: W.last, elapsed: W.elapsed }; W.chk = W.last; log('Start accepted — waiting for the belt to move before sending speed and incline'); }
   render();
 }
 const measured = () => (live.spd == null ? '?' : (live.spd / KMH).toFixed(2)) + ' mph, ' + (live.inc == null ? '?' : live.inc.toFixed(1)) + '%';
@@ -631,6 +679,11 @@ async function resume() {
   const r = await startBelt('Resume', false);
   if (W.state !== 'paused') return;
   if (r.ok) { clearAlert(); begin(); }
+  else if (r.held) {
+    W.state = 'waiting'; W.note = 'Press STOP on the treadmill console until it clears, then START — the program takes over once the belt moves.';
+    alertMsg('The console is still holding the stopped workout and did not clear. Press STOP on the console until its display clears, then press its START. The program carries on from where it paused.');
+    render();
+  }
   else { W.state = 'waiting'; W.note = 'Press START on the treadmill console to continue.'; render(); }
 }
 
@@ -684,7 +737,7 @@ function handleData(d) {
   }
   Object.assign(live, d);
   if (active() && W.dist0 == null && d.dist != null && W.state !== 'arming') W.dist0 = d.dist;
-  if (W.state === 'waiting' && d.spd > 0) begin();
+  if (W.state === 'waiting' && d.spd > 0) { clearAlert(); begin(); }
   if (d.spd != null) $('spd').textContent = (d.spd / KMH).toFixed(1);
   if (d.inc != null) $('inc').textContent = d.inc.toFixed(1);
 }
@@ -695,21 +748,22 @@ function handleStatus(op, param, dv) {
   if (op === 6 && dv?.byteLength >= 3) s += ' to ' + (dv.getInt16(1, true) / 10).toFixed(1) + '%';
   log(s);
   // The F50 often sends the status change but not the control-point reply (seen on Start and Stop).
-  // The status proves the command worked, so it settles the wait and saves the repeat sends.
-  if (cpWaiter && ((op === 4 && cpWaiter.op === 7) || (op === 2 && cpWaiter.op === 8))) { log('  (status counts as the reply)'); cpWaiter.res(1); }
+  // The status proves the command worked, so it settles the wait and saves the repeat sends. A "paused" report does not
+  // settle a full Stop: it can be the late report of the pause before it (it comes when the belt has stopped, about 2 s on).
+  if (cpWaiter && ((op === 4 && cpWaiter.op === 7) || (op === 2 && cpWaiter.op === 8 && (cpWaiter.p !== 1 || param === 1)))) { log('  (status counts as the reply)'); cpWaiter.res(1); }
   // The F50 reports a full stop (02 01) even when asked to pause, so the two cannot be told apart: a stop
   // from any source (this app, SOLE+, the console) pauses a program that is under way. End workout ends it.
   if (op === 1) live.con = 'reset'; else if (op === 2) live.con = param === 1 ? 'stop' : 'pause'; else if (op === 3) live.con = 'stop'; else if (op === 4) live.con = 'run';
   if (op === 2) {
-    // A stop reported in the seconds after our own Reset, before the belt has moved, is the reset finishing, not someone stopping.
-    if (active() && performance.now() - resetAt < 6000 && !(live.spd > 0)) log('  (follows our Reset — not treated as a stop)');
+    // A stop reported while this app is clearing the console, before the belt has moved, is that clearing and not someone stopping.
+    if (active() && performance.now() - clearAt < 6000 && !(live.spd > 0)) log('  (from clearing the console — not treated as a stop)');
     else if (W.state === 'running' || (W.state === 'waiting' && W.elapsed)) setPaused('Paused');
     else if (W.state !== 'paused') finish('Stopped', false);
   }
   else if (op === 3) { if (active()) alertMsg('Safety key pulled — workout ended.', true); finish('Safety key pulled', false); }
   else if (op === 4) {
     if (W.state === 'waiting' || W.state === 'paused') { clearAlert(); begin(); }
-  } else if (op === 0xFF && active() && performance.now() - resetAt > 3000) {
+  } else if (op === 0xFF && active() && performance.now() - clearAt > 3000) {
     alertMsg('The treadmill took back control. Trying to regain it — the belt keeps its current speed.', true);
     cp([0x00], 'Request control').then(r => { if (r.ok && W.state === 'running') { clearAlert(); applySegment(W.idx, true); } });
   }
@@ -748,16 +802,17 @@ function health(now) {
     if (W.go) W.go.t = now;
     if (gap > 10000 && W.state === 'running') alertMsg('This page was off screen for ' + fmtTime(gap / 1000) + '. The program cannot change speed or incline while Bluefy is in the background, so the belt held its last setting. The program has now moved on to where it should be.');
   }
-  // A Start the treadmill acknowledged is not proof the belt started. No movement and no "started" status within 10 s:
-  // say so and hand the start to the console button. The app never sends Start again by itself.
+  // A Start the treadmill acknowledged is not proof the belt started. No movement within 12 s:
+  // say so and go back to paused. Resume clears the console and tries again; the app never sends Start again by itself.
   if (W.go) {
     if (W.state !== 'running') W.go = null;
-    else if (live.spd > 0 || live.con === 'run') { W.go = null; live.con = 'run'; }
-    else if (now - W.go.t > 10000) {
+    else if (live.spd > 0) { W.go = null; live.con = 'run'; log('Belt is moving — sending speed and incline'); applySegment(W.idx, true); }
+    else if (now - W.go.t > 12000) {
       log('Start was acknowledged ' + Math.round((now - W.go.t) / 1000) + ' s ago but the belt has not moved (' + consoleText() + ')');
       W.elapsed = W.go.elapsed; W.tr = W.tr.filter(p => p[0] <= W.elapsed / 1000); W.trAt = Math.floor(W.elapsed / 1000) - 1; W.chartKey = ''; W.go = null;
-      W.state = 'waiting'; W.note = 'Press START on the treadmill console — the program takes over once the belt moves.';
-      alertMsg('The treadmill accepted Start but the belt has not moved. Press START on the console. If the console still shows the last workout, press its STOP first to clear it.', true);
+      live.con = 'stop';                             // a Start that does nothing means the console is holding an ended workout
+      setPaused('Belt did not start');
+      alertMsg('The treadmill accepted Start but the belt has not moved. Tap Resume to clear the console and try again, or press START on the console.', true);
       render();
     }
   }
@@ -790,7 +845,7 @@ function tick() {
     sample();
     const i = Math.max(segIndex(W.elapsed / 1000), W.idx);      // never back: a skip can leave the clock on a boundary
     if (i !== W.idx) applySegment(i);
-    else if (now - W.chk > 6000) watchdog(now);
+    else if (!W.go && now - W.chk > 6000) watchdog(now);
   }
   renderRun();
 }
