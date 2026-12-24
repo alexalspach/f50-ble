@@ -51,6 +51,10 @@ Findings from the real treadmill:
 
 - With the console in miles, the F50 reads the FTMS target speed as 0.01 mph, not the 0.01 km/h the spec says, while still reporting speed in km/h. The app sends mph by default; a setting switches to km/h.
 - While a program runs, 6 s without data from the treadmill is treated as a link that died silently: it is logged and shown loudly, and after 20 s the app drops the link and reconnects. Timer gaps (a frozen or suspended page), page hidden/visible, and JavaScript errors are logged too.
+- After a Stop the console keeps the ended workout on its display, and in that state it acknowledges Start without moving the belt (4 starts of 4 on 2026-12-23; the one start from a cleared console worked). So before Start, and before Resume after a full Stop, the app sends Reset (`01`) when the belt is still and the console clock or distance is not zero. Whether Reset clears the F50 is not yet confirmed on the treadmill.
+- A Start is not trusted until the belt moves or the treadmill reports "started": after 10 s without either, the app says so and waits for START on the console. It never sends Start again by itself.
+- "Control not permitted" on a speed or incline command makes the app request control and send once more. Control-point replies to commands this page did not send are marked in the log (apps on one device share the Bluetooth link, so SOLE+'s replies show up here).
+- The program only runs while the page is on screen: iOS suspends Bluefy in the background, so no speed or incline changes go out until you come back.
 - Before connecting, the app asks the browser whether Bluetooth is switched on (`getAvailability`) and says so plainly if it is off. Whether Bluefy answers that question is not yet confirmed; the log line "Bluetooth switched on: …" shows what it said.
 - The F50 often carries out a command without sending the control-point reply. The machine-status notification is treated as the reply for Start and Stop.
 - Bluefy rejects a remembered device after a page reload (error `2`), so rejoining only works for a device opened earlier on the same page.
