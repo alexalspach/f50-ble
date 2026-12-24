@@ -82,12 +82,16 @@ const clampMph = mph => Math.round(Math.max(range.spMin, Math.min(mph, S.cap, ra
 const clampInc = pct => Math.max(range.incMin, Math.min(roundTo(pct, range.incStep || 0.5), range.incMax));
 const levelToPct = lvl => clampInc(lvl * S.ppl);
 
+/* Custom workout lines: minutes, speed, incline %. A speed written "80%" is a share of the max speed setting, so the
+   workout scales the way the built-in programs do; a plain number is a fixed mph. Either way the cap applies. */
 function parseCustom(text) {
   const segs = [];
   for (const line of text.split('\n')) {
-    const n = line.trim().split(/[\s,;]+/).filter(Boolean).map(Number);
-    if (n.length < 2 || n.some(isNaN) || !(n[0] > 0) || !(n[1] > 0)) continue;
-    segs.push({ dur: n[0] * 60, mph: clampMph(n[1]), inc: clampInc(n[2] || 0) });
+    const t = line.trim().replace(/\s+%/g, '%').split(/[\s,;]+/).filter(Boolean);
+    if (t.length < 2) continue;
+    const pct = /%$/.test(t[1]), n = [t[0], t[1].replace(/%$/, ''), (t[2] || '0').replace(/%$/, '')].map(Number);
+    if (n.some(isNaN) || !(n[0] > 0) || !(n[1] > 0)) continue;
+    segs.push({ dur: n[0] * 60, mph: clampMph(pct ? S.max * n[1] / 100 : n[1]), inc: clampInc(n[2]), ...(pct ? { pct: n[1] } : {}) });
   }
   return segs;
 }
@@ -902,9 +906,10 @@ function renderSetup() {
   S.max = Math.min(S.max, S.cap);
   if (builtin) S.minutes = Math.max(S.minutes, minMinutes(S.rounds));
   $('max').value = S.max; $('max').max = S.cap; $('minutes').value = S.minutes; $('minutes').min = minMinutes(S.rounds); $('rounds').value = S.rounds; $('cap').value = S.cap; $('ppl').value = S.ppl; $('units').value = S.units;
-  $('max').disabled = $('minutes').disabled = $('rounds').disabled = !builtin;
-  const segs = buildSegments(S.program);
-  $('progNote').textContent = builtin ? NOTES[S.program] : 'Custom workout';
+  const segs = buildSegments(S.program), scaled = segs.filter(g => g.pct != null).length;
+  $('minutes').disabled = $('rounds').disabled = !builtin;
+  $('max').disabled = !builtin && !scaled;                      // max speed matters to a custom workout only if it has % speeds
+  $('progNote').textContent = builtin ? NOTES[S.program] : 'Custom workout' + (!segs.length ? '' : scaled === segs.length ? ' · speeds scale with max speed' : scaled ? ' · ' + scaled + ' of ' + segs.length + ' speeds scale with max speed' : ' · fixed speeds');
   $('chartSetup').innerHTML = segs.length ? chartSVG(segs) : '';
   const total = segs.reduce((a, s) => a + s.dur, 0);
   $('progStats').textContent = segs.length
@@ -985,7 +990,7 @@ $('ppl').onchange = () => { S.ppl = num('ppl', 0.1, 3, S.ppl); S.pplUser = true;
 $('cSave').onclick = () => {
   const name = $('cName').value.trim(), text = $('cText').value;
   if (!name) { alertMsg('Give the workout a name.'); return; }
-  if (!parseCustom(text).length) { alertMsg('No valid lines. Use: minutes, mph, incline % — for example "2 3.5 1".'); return; }
+  if (!parseCustom(text).length) { alertMsg('No valid lines. Use: minutes, speed, incline % — for example "2 80% 1" (80% of max speed) or "2 3.5 1" (3.5 mph).'); return; }
   S.custom = S.custom.filter(c => c.name !== name).concat({ name, text }); save('custom');
   S.program = 'C:' + name; save('program'); clearAlert(); renderSetup();
 };

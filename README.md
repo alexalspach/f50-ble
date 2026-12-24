@@ -1,31 +1,73 @@
-# f50-ble
+# F50 treadmill controller
 
-A phone-first web app that drives a Sole F50 treadmill over Bluetooth: pick a program, and the app sets speed and incline segment by segment. No build step, no server, no subscription.
+A free web app that runs speed-and-incline programs on a **Sole F50 treadmill (2026 model)** from your phone or tablet, over Bluetooth. Pick a program, tap Start, and the app changes speed and incline for you, segment by segment. It can run at the same time as Sole's own SOLE+ app, so SOLE+ still records the workout.
 
-**Open it:** https://alexalspach.github.io/f50-ble/
+**Open the app:** https://alexalspach.github.io/f50-ble/
 
-- **iPhone:** open the link in the [Bluefy](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055) browser (Safari and Chrome on iOS have no Web Bluetooth).
-- **Mac / PC / Android:** Chrome or Edge.
-- **No treadmill handy:** add `?demo` for a simulated treadmill (`?demo&x=30` runs the clock 30× faster).
+This is an unofficial hobby project. It is not made, endorsed or supported by Sole. It moves a treadmill belt by remote control, so use it at your own risk: keep the safety key clipped on, and remember the STOP key on the console always works.
 
-The Connect button always uses the order that lets SOLE+ record alongside: tap Connect and choose F50 (the app connects, then lets go by itself), open SOLE+ and let it connect, then switch back to Bluefy. The page reopens the same link without scanning as soon as you are back (after 2.5 s or more away; Reconnect is the manual fallback). The treadmill stops advertising once anything is connected, so the order matters and the page must not be reloaded in between. A web page cannot open or close another iOS app, so switching apps stays manual. Without SOLE+, tap Connect and then Reconnect.
+## What you need
 
-## What it does
+| | |
+|---|---|
+| **Treadmill** | Sole F50, 2026 model. This is the only treadmill it has been tested on. Other treadmills that speak the standard Bluetooth fitness protocol (FTMS) may connect, but nothing about them is confirmed. |
+| **iPhone or iPad** | The **[Bluefy](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055)** browser (free, App Store). Safari and Chrome on iOS cannot use Bluetooth from a web page, so the app will not work in them. Tested with Bluefy 3.9.3 on iOS and iPadOS 18. |
+| **Android, Mac or PC** | Chrome or Edge, which support Web Bluetooth. Not tested with the treadmill. |
+| **No treadmill handy** | Add `?demo` to the address for a simulated treadmill: https://alexalspach.github.io/f50-ble/?demo |
 
-- Runs the F50's own P1–P12 profiles (speed as % of your max speed, incline by console level) over a total time you choose, plus custom workouts written as `minutes mph incline%` lines.
-- Live speed, incline, time, distance; countdown to the next change; pause/resume; workout summary and history (stored in the browser).
-- Skip: leave the current segment early (the whole warm-up in one tap). The plan is shortened rather than the clock jumped, so time, distance and the chart stay true.
-- **Diagnostics** tab: what the treadmill reports it supports, manual control-point commands, raw read/write, and a copyable log (Copy log confirms on the page how many lines it copied, or says it could not and selects the text; Share appears where the browser has a share sheet). The log is saved in the browser (last 1,500 lines), so it survives a reload or a frozen page; each page load is marked, with a note of when the previous page was last alive and in what state.
+There is nothing to install besides the browser, no account and no subscription. Settings and workout history are kept in the browser on your device.
 
-## Safety
+## Quick start (this app only)
 
-- The red button is always on screen and jumps the command queue. While a program is running it reads PAUSE: it stops the belt with Pause (`08 02`) and keeps the program resumable, and falls back to Stop (`08 01`) if the treadmill does not confirm the pause or the belt has not slowed after 4 s. At every other time it reads STOP and sends `08 01`. End workout appears once paused.
-- A stop reported by the treadmill (console, SOLE+ or this app) also pauses a running program rather than ending it; the F50 reports pause and stop the same way.
-- A safety cap (default 4 mph) limits every speed command the app can send, including raw writes.
-- Keep the safety key clipped on. The console's own STOP always works.
-- If Bluetooth drops, the treadmill keeps its last speed — the app shows a loud alert and pauses the program.
+1. Wake the treadmill console and clip on the safety key.
+2. Open the app link in Bluefy and turn Bluetooth on.
+3. Tap **Connect** and choose **F50** in the list. The app connects and then lets go again (that is on purpose, see below). Tap **Reconnect**.
+4. Pick a program, set your max speed and total time, and tap **Start workout**.
 
-## How it talks to the treadmill
+If F50 is not in the list, something else is already connected to the treadmill, usually SOLE+. Swipe SOLE+ closed and tap Connect again.
+
+## Using it together with SOLE+
+
+The treadmill only shows up for connecting while nothing is connected to it, so the order matters. Both apps need to be on the same phone or tablet.
+
+1. Make sure SOLE+ is not connected yet (swipe it closed if it is).
+2. In Bluefy, tap **Connect** and choose **F50**. The app connects, then disconnects by itself to make room for SOLE+.
+3. Open **SOLE+** and let it connect to the treadmill.
+4. Switch back to **Bluefy**. It reconnects by itself within a few seconds; tap **Reconnect** if it does not.
+
+Things to know:
+
+- Do not reload the page between steps 2 and 4. Bluefy forgets the treadmill on a reload, and you would have to close SOLE+ and start again.
+- Keep Bluefy on screen during the workout. iOS pauses a browser that is in the background, so no speed or incline changes are sent while you are in another app. The belt holds its last setting until you come back.
+- A web page cannot open or close another app, so switching between the two stays manual.
+
+## Running a workout
+
+- **Programs P1–P12** are the F50's own profiles from the owner's manual. Every speed in a program is a percentage of the **max speed** you set, so lowering max speed makes the whole program gentler. Incline follows the program's console levels.
+- **Total time** stretches or shortens the program. A long session can also run the working segments more than once.
+- **Custom workouts**: one line per segment, written as `minutes speed incline%`. Write the speed as a percentage, like `2 80% 1`, and it scales with max speed the same way; a plain number, like `2 3.5 1`, is a fixed 3.5 mph.
+- **The red button** is always on screen. During a program it reads PAUSE and the program can be resumed; otherwise it reads STOP. **Skip** leaves the current segment early.
+- **Safety cap** (default 4 mph): the app never sends a speed above it, whatever the program says. Raise it in Settings once you trust the setup.
+- If the console is still showing an earlier workout, the app clears it before starting. If it cannot, it starts nothing and asks you to press STOP on the console.
+- If Bluetooth drops, the treadmill keeps its last speed. The app shows a loud alert and pauses the program; use the console STOP if you need to stop.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| F50 is not in the list | SOLE+ (or another app) is holding the treadmill. Swipe it closed, tap Connect again. Also check the console is awake. |
+| "Bluetooth is off" | Turn Bluetooth on in Control Centre or Settings. |
+| "Nothing was started" | The console is holding an old workout. Press STOP on the console until its display clears, then tap Start workout. |
+| The belt does not start | Tap Resume to try again, or press START on the console; the program takes over once the belt moves. |
+| Anything else | Open the **Diagnostics** tab and tap **Copy log**. The log survives a reload, and it is the first thing to look at or attach to a bug report. |
+
+## Your own copy
+
+The app is three static files (`index.html`, `style.css`, `app.js`) with no build step. Fork the repository and turn on GitHub Pages for the main branch to host your own. Web Bluetooth needs `https` or `localhost`.
+
+## Technical notes
+
+### How it talks to the treadmill
 
 Standard Bluetooth Fitness Machine Service (FTMS, `0x1826`):
 
@@ -39,11 +81,11 @@ Standard Bluetooth Fitness Machine Service (FTMS, `0x1826`):
 
 Files: `index.html` (markup), `style.css`, `app.js` (everything else).
 
-## Program timing
+### Program timing
 
 The P1–P12 values were checked against the table on pages 19–20 of the 2026 F50 owner's manual. As on the console, a program starts with a 3-minute warm-up (three 1-minute steps); the app assumes the three cool-down steps are also a minute each. The 18 working segments share the rest of the chosen time and can be run through up to four times for a longer session.
 
-## Status
+### Status and findings
 
 Confirmed on a real Sole F50 (2026) from Bluefy 3.9.3 on iOS 18: connect, Start, Stop, speed targets and sharing the link with SOLE+ all work. Incline targets above 0 % are not yet confirmed on the treadmill.
 

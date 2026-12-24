@@ -7,7 +7,7 @@
 <title>F50 treadmill controller</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
 <main>
@@ -75,15 +75,15 @@
       <details id="customBox">
         <summary>Custom workouts</summary>
         <label>Name<input id="cName" placeholder="Sprint intervals"></label>
-        <label>One segment per line: minutes, mph, incline %
-<textarea id="cText" class="mono" rows="7" placeholder="3 2.5 0
-1 5.0 1
-2 3.0 1
-1 5.0 1
-2 3.0 1
-3 2.5 0"></textarea></label>
+        <label>One segment per line: minutes, speed, incline %
+<textarea id="cText" class="mono" rows="7" placeholder="3 50% 0
+1 100% 1
+2 60% 1
+1 100% 1
+2 60% 1
+3 50% 0"></textarea></label>
         <div class="row"><button id="cSave">Save</button><button id="cDel">Delete</button></div>
-        <p class="mut">Custom workouts use the speeds as written (still limited by the safety cap). Tap a saved one above to edit it.</p>
+        <p class="mut">Write a speed as a percentage, like 80%, and it is that share of the max speed above, so the workout scales the way the built-in programs do. A plain number, like 3.5, is a fixed mph. Both stay under the safety cap. Tap a saved workout above to edit it.</p>
       </details>
     </section>
 
@@ -153,6 +153,6 @@
     </section>
   </div>
 </main>
-<script src="app.js?v=20"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>
