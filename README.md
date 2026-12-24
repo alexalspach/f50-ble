@@ -47,7 +47,7 @@ Things to know:
 - **Total time** stretches or shortens the program. A long session can also run the working segments more than once.
 - **Custom workouts**: one line per segment, written as `minutes speed incline%`. Write the speed as a percentage, like `2 80% 1`, and it scales with max speed the same way; a plain number, like `2 3.5 1`, is a fixed 3.5 mph.
 - **The red button** is always on screen. During a program it reads PAUSE and the program can be resumed; otherwise it reads STOP. **Skip** leaves the current segment early.
-- **Safety cap** (default 4 mph): the app never sends a speed above it, whatever the program says. Raise it in Settings once you trust the setup.
+- **Safety cap** (default 4 mph): the app never sends a speed above it, whatever the program says. Raise it under "Safety cap and incline scale" once you trust the setup.
 - If the console is still showing an earlier workout, the app clears it before starting. If it cannot, it starts nothing and asks you to press STOP on the console.
 - If Bluetooth drops, the treadmill keeps its last speed. The app shows a loud alert and pauses the program; use the console STOP if you need to stop.
 
